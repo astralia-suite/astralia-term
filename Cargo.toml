@@ -1,0 +1,32 @@
+[package]
+name = "astralia-term"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[lib]
+name = "astralia"
+path = "src/lib.rs"
+
+[features]
+default = ["wayland", "x11"]
+wayland = ["dep:wayland-client", "dep:wayland-protocols", "xkbcommon/wayland"]
+x11 = ["dep:x11rb", "xkbcommon/x11"]
+
+[dependencies]
+x11rb = { version = "0.13", features = ["allow-unsafe-code", "shm", "xkb", "cursor", "resource_manager"], optional = true }
+wayland-client = { version = "0.31", optional = true }
+wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"], optional = true }
+xkbcommon = { version = "0.8", default-features = false }
+libc = "0.2"
+miniz_oxide = "0.8"
+png = "0.17"
+
+[profile.release]
+# "s": resident code counts toward RSS (~180 KB less than 3), and parser
+# throughput measured the same (1.38 s vs 1.39 s CPU for 49 MB of output)
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

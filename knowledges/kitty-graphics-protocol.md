@@ -87,7 +87,7 @@ ESC _ G <control data> ; <payload> ESC \
 - **`<control data>`**: A comma-separated list of `key=value` pairs configuring the command.
 - **`;`**: Separates control headers from the payload.
 - **`<payload>`**: Base64-encoded binary image or chunk data.
-- **`ESC \`** (`\x1b\\` or `\x07` BEL): String Terminator (ST).
+- **`ESC \`** (`\x1b\\`): String Terminator (ST).
 
 Most terminal emulators safely ignore unknown APC sequences.
 
@@ -110,14 +110,20 @@ Most terminal emulators safely ignore unknown APC sequences.
 For large payloads, data is broken into chunks of up to 4096 base64-encoded bytes:
 - **`m=1`**: More data follows for this image.
 - **`m=0`**: Last chunk of the payload.
+- Only the first chunk has the full control data. Later ones have `m`, optionally `q`, and `a=f` when they belong to an animation frame.
+- Every chunk but the last has a multiple of 4 bytes. Any delete command aborts an unfinished upload.
 
 ### Compression (`o`)
-- **`o=z`**: Data is compressed using zlib / DEFLATE.
+- **`o=z`**: Data is compressed using zlib / DEFLATE. PNG data then also needs its size in `S`.
+- **`o=s`**: Pixels compressed with Zstandard (kitty `1.0.0`). Not for `f=100`.
+- **`o=p`**: Like `o=s`, after the planar filter (kitty `1.0.0`). Only for `f=24` and `f=32`. The filter subtracts green from red and blue, splits the pixels into one plane per channel, then subtracts from each byte the one in the row above.
+- Zstandard windows should not exceed 8 MB, and the result must be exactly the size given by `s` and `v`.
 
 ### Transmission Medium (`t`)
 - **`t=d`**: Direct in-band transfer via terminal escape sequence payload (default).
 - **`t=f`**: A regular file path on disk (must be readable by the terminal process).
-- **`t=t`**: A temporary file that the terminal will delete after reading.
+- **`t=F`**: A verified file (kitty `1.0.0`). The payload is `size:mtime:ctime:inode:path`, with the times in nanoseconds. All four values must match exactly, before the file is opened and once it is open.
+- **`t=t`**: A temporary file that the terminal will delete after reading. Its resolved path must be in a temporary directory and contain `tty-graphics-protocol`.
 - **`t=s`**: POSIX shared memory object (`shm_open`). Names without a leading `/` must be accepted and passed through unmodified.
 
 Every failure to read an image file or shared memory object must produce one identical error, so that replies reveal nothing about files the client cannot read.
@@ -130,11 +136,16 @@ A query action with `e=<action>` asks which features are supported, for example 
 ## Displaying images on screen
 
 ### Controlling displayed image layout
-- **Anchor position**: Images are placed at the current cursor position starting at the top-left of the cell.
+- **Position**: Images are placed at the current cursor position starting at the top-left of the cell.
+- **Source rectangle**: `x`, `y`, `w` and `h` select the part of the image to show, in pixels.
+- **Placement id (`p`)**: Placing an image again with the same `i` and `p` replaces the placement.
 - **Offsets**: Extra pixel offsets inside the starting cell can be specified with `X=<pixels>` and `Y=<pixels>`.
-- **Dimensions (`c`, `r`)**: Specify dimensions in character cells (`c` columns, `r` rows). The image is automatically scaled to fit:
+- **Dimensions (`c`, `r`)**: Specify dimensions in character cells (`c` columns, `r` rows):
+  - Without either, the image is shown at its size in pixels.
   - If only one of `c` or `r` is provided, the other dimension is computed based on source aspect ratio.
-  - If both are specified, the image is letterboxed/pillarboxed to preserve aspect ratio without distortion.
+  - If both are specified, the image is stretched to fill them. Only Unicode placeholder images are letterboxed.
+- **Sampling (`k`)**: `0` is linear filtering (default), `1` is linear without blending in pixels outside the source rectangle, `2` is nearest neighbor.
+- **Cursor**: It moves to after the image, unless `C=1` is given or the placement is virtual or relative.
 - **Z-Index (`z`)**: Controls stacking order:
   - `z >= 0`: Placed over text.
   - `z < 0`: Placed under text (allows transparent graphics behind terminal characters).
@@ -142,32 +153,51 @@ A query action with `e=<action>` asks which features are supported, for example 
   - Overlapping images with the same `z` stack by image id, lower id below.
 
 ### Unicode placeholders
-Allows virtual character placement where images are bound to designated placeholder Unicode characters (such as Private Use Area codepoints) so standard scrollback, reflow, and text selections manage image positions automatically.
+A virtual placement (`U=1`) isn't shown itself. The text shows it instead, with the character `U+10EEEE`: the foreground color holds the image id, the underline color the placement id, and combining diacritics the row, the column and the highest byte of the image id. Omitted diacritics are inherited from the cell to the left. Such images move, wrap and scroll with the text. The image is centered in the placement's cells, as large as fits.
+
+### Relative placements
+- **`P`, `Q`**: Image id and placement id of the parent. The placement moves with its parent and is deleted with it, along with its image if that has no other placements.
+- **`H`, `V`**: Offset from the parent's top left cell, in columns and rows. Can be negative.
+- The parent can be relative itself, in chains of at least 8, or virtual. A virtual parent is where its placeholders are: at their smallest row and smallest column.
+- Errors: `ENOPARENT` (no such parent), `ECYCLE`, `ETOODEEP`, and `EINVAL` for a virtual placement with a parent.
+
+### Scrolling, erasing and resizing
+- Images scroll with the text. Inside scroll margins, only images entirely within them move, and they are clipped there.
+- Text and erasing don't affect images, except that `ESC[2J` and a reset delete them.
+- When the screen is resized and its text is wrapped again, a placement moves with the cell its top left corner is in. It keeps its size in cells. Where text isn't wrapped again, as on the alternate screen, placements don't move.
+- An image that would be cut off at the right edge by a resize is moved left to fit, if its rows have no text. It returns when there is room.
+- When the cell size changes, placements stay in their cells: those with `c` or `r` keep them, others are scaled to cover no more cells than before.
 
 ---
 
 ## Actions and Control Data (`a`)
 
+Actions are case-sensitive: `t` and `T` differ, and the others have no uppercase form.
+
 | Action (`a`) | Description |
 | :--- | :--- |
-| **`t` / `T`** | Transmit image data and display it immediately (default). |
-| **`q` / `Q`** | Query terminal support for graphics protocol / formats. |
-| **`d` / `D`** | Delete images or placements from memory and screen. |
-| **`f` / `F`** | Transmit animation frame. |
-| **`a` / `A`** | Control animation playback. |
-| **`p` / `P`** | Place an already transmitted image onto the screen. |
+| **`t`** | Transmit image data without displaying it (default). |
+| **`T`** | Transmit image data and display it. |
+| **`q`** | Query terminal support for graphics protocol / formats. |
+| **`d`** | Delete images or placements from memory and screen. |
+| **`p`** | Place an already transmitted image onto the screen. |
+| **`f`** | Transmit animation frame. |
+| **`a`** | Control animation playback. |
+| **`c`** | Compose a part of one animation frame onto another. |
+| **`r`** | Read image data (kitty `1.0.0`). Needs a token from the terminal, otherwise the answer is `EPERM`. |
 
 ---
 
 ## Deleting images (`a=d`)
 
-Deletion criteria are controlled via the `d` parameter:
+Deletion criteria are controlled via the `d` parameter. Apart from `f`, lowercase values delete placements only. Uppercase ones also free images that thereby have none left. A successful delete gets no reply.
 
 | Value of `d` | Meaning |
 | :--- | :--- |
 | **`a` / `A`** | Delete all placements visible on screen. |
 | **`i` / `I`** | Delete by image ID specified with the `i` key (or specific placement via `p`). |
 | **`n` / `N`** | Delete newest image with number specified via `I`. |
+| **`f` / `F`** | Delete the animation frame given by `r`. `F` deletes the image if it has a single frame. |
 | **`c` / `C`** | Delete all placements intersecting the current cursor position. |
 | **`p` / `P`** | Delete placements intersecting cell coordinates `(x, y)`. |
 | **`q` / `Q`** | Delete placements intersecting cell `(x, y)` with matching `z`-index. |
@@ -180,14 +210,24 @@ Deletion criteria are controlled via the `d` parameter:
 
 ## Animation
 
-- **Frames (`a=f`)**: Frames can be loaded sequentially into an image object using frame composition modes, delays, and coordinates.
-- **Playback (`a=a`)**: Controls playback loops, frame rates, pausing, and stopping.
-- **Compositing**: Supports frame blending, background clears, and partial frame updates.
+The image itself is frame 1. Frame numbers start from 1. Animation is not possible for `f=8` and `f=16` images.
+
+- **Frames (`a=f`)**: Pixels are sent as for images, for the `s` x `v` rectangle at `x`, `y`.
+  - `r` is the frame to edit. Without it, or if it is past the last, a new frame is added.
+  - `c` is the frame a new one is drawn over. Without it, that is the color `Y`, as `0xRRGGBBAA`, transparent by default.
+  - `X=1` replaces pixels instead of blending them.
+  - `z` is the gap until the next frame in milliseconds, `40` by default. A negative one makes the frame gapless: it is skipped.
+  - The reply has the number of the frame in `r`.
+- **Playback (`a=a`)**: Gets no reply unless it fails.
+  - `s=1` stops, `s=2` runs but waits for new frames after the last one, `s=3` runs in a loop.
+  - `v=1` loops forever, and a larger `v` loops `v - 1` times.
+  - `c` shows a frame. `r` with `z` sets the gap of a frame, which the first one lacks.
+- **Composing (`a=c`)**: Draws the `w` x `h` rectangle at `X`, `Y` in frame `r` at `x`, `y` in frame `c`. `C=1` replaces pixels instead of blending them.
+  - `ENOENT` means there is no such image or frame. `EINVAL` means a rectangle is out of bounds, or both overlap in the same frame.
 
 ---
 
 ## Image persistence and storage quotas
 
-- Images stored in terminal memory are kept within configurable RAM/storage quotas.
-- Eviction follows an LRU (Least Recently Used) policy when client quota thresholds are exceeded.
-- Placements scrolled out into the scrollback history buffer can either be retained or discarded based on user configuration.
+- Terminals should have a quota for image data that fits at least a few full screens. When a new image exceeds it, older ones are deleted, preferably those without placements.
+- Images stay in the scrollback, and are dropped when their last row leaves it.

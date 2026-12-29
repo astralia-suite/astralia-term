@@ -14,7 +14,7 @@ Frame pacing, CPU drawing, glyphs and scale changes. Sources: `src/render/mod.rs
 - Draw `U+2500..U+259F` procedurally via `boxdraw`, never from font glyphs. Font glyphs stop short of the cell edge, so stacked rows show gaps.
 - Every visual-bell frame and the one after it must be a full redraw. The overlay is baked into the buffer, and the next frame copies it.
 - Glyph alpha of light-on-dark text is remapped in `blit_glyph`, not blended straight. `ASTRALIA_GLYPH_GAMMA`, default `1.4`, thickens strokes; color glyphs and `boxdraw` masks skip it.
-- A frame allocates nothing: scratch masks, tiles and row copies are `Renderer` fields. `pixman` images over them are created and unreferenced per blit.
+- A frame without images allocates nothing: scratch masks, tiles and row copies are `Renderer` fields. `pixman` images over them are created and unreferenced per blit.
 
 ## Fonts
 

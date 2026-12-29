@@ -8,9 +8,9 @@ Kitty graphics commands, image placements and Unicode placeholders. Sources: `sr
 - Every failure on a file or shared memory medium must produce the same reply. A distinct error lets a remote program probe which files exist and their size.
 - Check PNG and zlib images against the quota from their dimensions before decoding. Decoding first spikes memory far past the 64 MB store limit.
 - Echo only implemented keys in `e=` feature-query replies. Clients probe with `f=8` or `z` and use features the reply confirms.
-
 - A successful `a=d` sends no reply, as in kitty. Other replies carry `p=` when the command did, except `a=q`.
 - Any `a=d` drops an upload in progress before it runs. Continuation chunks without `q=` keep the first chunk's value.
+- An upload over `MAX_FILE_BYTES` of base64 drops its data but stays in progress, so that its last chunk gets the one error and the rest isn't taken for a new upload.
 
 ## Files
 

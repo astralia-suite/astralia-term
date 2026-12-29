@@ -298,6 +298,7 @@ impl Cmd {
 struct Chunk {
     cmd: Cmd,
     b64: Vec<u8>,
+    too_large: bool, // its data was dropped, the last chunk gets the error
 }
 
 pub struct Store {
@@ -1796,9 +1797,18 @@ impl Term {
             if c.quiet != 0 {
                 ch.cmd.quiet = c.quiet;
             }
-            ch.b64.extend_from_slice(payload);
+            // Enough for the base64 of the largest image the quota allows
+            ch.too_large |= ch.b64.len() + payload.len() > MAX_FILE_BYTES;
+            if ch.too_large {
+                ch.b64 = Vec::new();
+            } else {
+                ch.b64.extend_from_slice(payload);
+            }
             if c.more != 1 {
                 let ch = self.graphics.chunk.take().unwrap();
+                if ch.too_large {
+                    return self.gfx_err(&ch.cmd, "ENOSPC", "too much image data");
+                }
                 self.gfx_dispatch(&ch.cmd, &ch.b64);
             }
             return;
@@ -1808,7 +1818,11 @@ impl Term {
             // kitty replies only once, after the final chunk
             let mut b64 = Vec::with_capacity(payload.len().max(4096));
             b64.extend_from_slice(payload);
-            self.graphics.chunk = Some(Chunk { cmd: c, b64 });
+            self.graphics.chunk = Some(Chunk {
+                cmd: c,
+                b64,
+                too_large: false,
+            });
             return;
         }
 

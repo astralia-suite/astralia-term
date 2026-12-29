@@ -58,6 +58,7 @@ pub struct Renderer {
     image_buf: Vec<u32>,
     image_cols: Vec<(i32, i32, u32)>, // sample() of every column being drawn
     frame_images: Vec<Placement>,     // the visible ones by (z, image id), `row` in view rows
+    next_images: Vec<Placement>,      // scratch
     links: Vec<bool>,
     row_cells: Vec<Cell>,
 }
@@ -256,6 +257,7 @@ impl Renderer {
             image_buf: Vec::new(),
             image_cols: Vec::new(),
             frame_images: Vec::new(),
+            next_images: Vec::new(),
             links: Vec::new(),
             row_cells: Vec::new(),
         }
@@ -604,12 +606,12 @@ impl Renderer {
             p.row += t.view_offset;
             (p.row < t.rows && p.bottom() > 0).then_some(p)
         });
-        let mut images: Vec<_> = visible.collect();
+        self.next_images.clear();
+        self.next_images.extend(visible);
         // Lower z first; the lower id first at equal z, as the spec says
-        images.sort_by_key(|p| (p.z, p.image_id));
-        let changed = images != self.frame_images;
-        self.frame_images = images;
-        changed
+        self.next_images.sort_by_key(|p| (p.z, p.image_id));
+        std::mem::swap(&mut self.frame_images, &mut self.next_images);
+        self.frame_images != self.next_images
     }
 
     /// True if a placement with `z` in `zs` covers view row `row_idx`.

@@ -2302,6 +2302,21 @@ mod gfx {
     }
 
     #[test]
+    fn endless_uploads_are_cut_off() {
+        let mut t = term(10, 5);
+        let chunk = format!("\x1b_Gm=1;{}\x1b\\", "A".repeat(14 << 20));
+        send_apc(&mut t, "f=100,i=1,m=1", b"");
+        for _ in 0..7 {
+            t.feed(chunk.as_bytes());
+        }
+        assert_eq!(
+            send_apc(&mut t, "m=0", b""),
+            "\x1b_Gi=1;ENOSPC:too much image data\x1b\\"
+        );
+        assert_eq!(send_apc(&mut t, "f=24,s=1,v=1,i=1", b"abc"), ok(1));
+    }
+
+    #[test]
     fn reading_images_is_refused() {
         let mut t = term(10, 5);
         send_apc(&mut t, "f=24,s=2,v=1,i=1,m=1", b"abc");

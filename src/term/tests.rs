@@ -2197,6 +2197,120 @@ mod gfx {
         );
     }
 
+    // Compressed by libzstd, filtered by another implementation of the filter.
+    const PLANAR_RGB: &str =
+        "28b52ffd242dc5000070cecececece0032394047161f320004100025e196521401d6134372";
+    const PLANAR_RGBA: &str =
+        "28b52ffd243cfd0000a0cecececece0032394047161f3200969da4ab7a1f051000a5ea022bb08003082f44dc";
+
+    fn unhex(s: &str) -> Vec<u8> {
+        let digits = |i| u8::from_str_radix(&s[i..i + 2], 16).unwrap();
+        (0..s.len()).step_by(2).map(digits).collect()
+    }
+
+    #[test]
+    fn zstd_compression() {
+        use ruzstd::encoding::{CompressionLevel, compress_to_vec};
+        let zstd = |data: &[u8]| compress_to_vec(data, CompressionLevel::Fastest);
+        let mut t = term(10, 5);
+        for (i, f, size) in [(1, 8, 2000), (2, 16, 4000), (3, 32, 8000)] {
+            let px: Vec<u8> = (0..size).map(|i| (i / 7) as u8).collect();
+            let r = send_apc(&mut t, &format!("f={f},s=50,v=40,i={i},o=s"), &zstd(&px));
+            assert_eq!(r, ok(i));
+            assert_eq!(rgba(&mut t, i).unwrap(), px);
+        }
+        let px = |x: usize, y: usize, c: usize| (x * 7 + y * 31 + c * 50 + x / 4 * 200) as u8;
+        for (f, data) in [(24, PLANAR_RGB), (32, PLANAR_RGBA)] {
+            let r = send_apc(&mut t, &format!("f={f},s=5,v=3,i=4,o=p"), &unhex(data));
+            assert_eq!(r, ok(4));
+            let expected: Vec<u8> = (0..60)
+                .map(|i| match i % 4 {
+                    3 if f == 24 => 255,
+                    c => px(i / 4 % 5, i / 20, c),
+                })
+                .collect();
+            assert_eq!(rgba(&mut t, 4).unwrap(), expected);
+        }
+        // Also for frames
+        let r = send_apc(&mut t, "a=f,f=24,s=5,v=3,i=4,o=p", &unhex(PLANAR_RGB));
+        assert_eq!(r, "\x1b_Gi=4,r=2;OK\x1b\\");
+
+        let mut bad_sum = unhex(PLANAR_RGB);
+        *bad_sum.last_mut().unwrap() ^= 1;
+        let mut big_window = unhex(PLANAR_RGB);
+        big_window.splice(4..6, [0x04, 14 << 3]); // 16 MB
+        for (keys, data) in [
+            ("f=24,s=5,v=3,o=p", bad_sum),
+            ("f=24,s=5,v=3,o=p", big_window),
+            ("f=24,s=5,v=2,o=p", unhex(PLANAR_RGB)), // more than the image needs
+            ("f=24,s=5,v=4,o=p", unhex(PLANAR_RGB)),
+            ("f=24,s=5,v=3,o=s", unhex(PLANAR_RGB)[..20].to_vec()),
+            ("f=24,s=5,v=3,o=s", vec![0; 45]),
+            ("f=8,s=5,v=3,o=p", zstd(&[0; 15])),
+            ("f=100,o=s", zstd(&png_rgba(1, 1, &[0; 4]))),
+            ("f=24,s=5,v=3,o=x", vec![0; 45]),
+        ] {
+            let r = send_apc(&mut t, &format!("i=5,{keys}"), &data);
+            assert!(r.contains("EINVAL"), "{keys}: {r}");
+        }
+        let r = send_apc(&mut t, "f=32,s=65535,v=65535,i=5,o=s", &zstd(&[0; 99]));
+        assert!(r.contains("ENOSPC"));
+        assert!(!has(&mut t, 5));
+    }
+
+    #[test]
+    fn verified_files() {
+        use std::os::unix::fs::MetadataExt;
+        let mut t = term(10, 5);
+        let path = tmp("verified:with:colons");
+        let link = tmp("verified-link");
+        std::fs::write(&path, b"abc").unwrap();
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        let m = std::fs::metadata(&path).unwrap();
+        let ns = |s: i64, ns: i64| s * 1_000_000_000 + ns;
+        let good = [
+            m.len() as i64,
+            ns(m.mtime(), m.mtime_nsec()),
+            ns(m.ctime(), m.ctime_nsec()),
+            m.ino() as i64,
+        ];
+        let payload = |f: [i64; 4], path: &str| {
+            format!("{}:{}:{}:{}:{path}", f[0], f[1], f[2], f[3]).into_bytes()
+        };
+        let mut send = |data: &[u8]| send_apc(&mut t, "f=24,s=1,v=1,i=1,t=F", data);
+        assert_eq!(send(&payload(good, &path)), ok(1));
+        assert_eq!(send(&payload(good, &link)), ok(1));
+
+        let refused = "\x1b_Gi=1;EBADF:cannot read image data\x1b\\";
+        for i in 0..4 {
+            let mut bad = good;
+            bad[i] += 1;
+            assert_eq!(send(&payload(bad, &path)), refused);
+        }
+        let mut padded = b"0".to_vec();
+        padded.extend(payload(good, &path));
+        assert_eq!(send(&padded), refused);
+        assert_eq!(send(path.as_bytes()), refused);
+        assert_eq!(send(b"3:1:2"), refused);
+        assert_eq!(send(&payload(good, "/dev/zero")), refused);
+        std::fs::write(&path, b"abcd").unwrap(); // changed since
+        assert_eq!(send(&payload(good, &path)), refused);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_file(&link).unwrap();
+        assert_eq!(send(&payload(good, &path)), refused);
+    }
+
+    #[test]
+    fn reading_images_is_refused() {
+        let mut t = term(10, 5);
+        send_apc(&mut t, "f=24,s=2,v=1,i=1,m=1", b"abc");
+        let r = send_apc(&mut t, "a=r,i=1", b"token");
+        assert!(r.starts_with("\x1b_Gi=1;EPERM:"), "{r}");
+        assert_eq!(send_apc(&mut t, "a=r,i=1,q=2", b""), "");
+        assert_eq!(send_apc(&mut t, "m=0", b"def"), ok(1)); // the upload goes on
+    }
+
     #[test]
     fn feature_query() {
         let mut t = term(10, 5);
@@ -2209,6 +2323,11 @@ mod gfx {
             send_apc(&mut t, "a=q,i=32,e=t,t=f,o=z,f=100,U=1", b""),
             "\x1b_Gi=32,e=t,t=f,o=z,f=100;OK\x1b\\"
         );
+
+        for keys in ["e=t,t=F,o=s", "e=f,t=F,o=p"] {
+            let r = send_apc(&mut t, &format!("a=q,i=32,{keys}"), b"");
+            assert_eq!(r, format!("\x1b_Gi=32,{keys};OK\x1b\\"));
+        }
 
         // Unimplemented actions and values are simply left out of the reply.
         assert_eq!(send_apc(&mut t, "a=q,i=33,e=r", b""), ok(33));

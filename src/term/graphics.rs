@@ -30,6 +30,7 @@ use std::time::Instant;
 /// Decoded-pixel budget across all stored images.
 pub const QUOTA_BYTES: usize = 64 << 20;
 const MAX_FILE_BYTES: usize = 96 << 20; // generous slack over the quota
+const ZSTD_WINDOW_MAX: u64 = 8 << 20; // the most the protocol allows
 
 pub struct Image {
     pub id: u32,
@@ -211,8 +212,8 @@ pub const Z_UNDER_BG: i32 = i32::MIN / 2;
 #[derive(Clone, Debug)]
 struct Cmd {
     action: u8,   // b't', b'T', b'q', b'd', b'p', b'f', b'a', b'c', or 0 (not given: transmit)
-    medium: u8,   // b'd' direct, b'f' file, b't' temp file, b's' shared memory
-    compress: u8, // b'z' or 0
+    medium: u8,   // b'd' direct, b'f' file, b'F' verified file, b't' temp file, b's' shared memory
+    compress: u8, // b'z' zlib, b's' Zstandard, b'p' Zstandard with the planar filter, or 0
     del: u8,      // 'd' key's value, for action == 'd'
     report: u8,   // 'e' key: the action a feature query asks about, or 0
     format: u32,  // 8, 16, 24, 32 or 100
@@ -881,20 +882,40 @@ fn read_regular(f: &File) -> Option<Vec<u8>> {
     (buf.len() < MAX_FILE_BYTES).then_some(buf)
 }
 
-// Reads a regular file the client named (t=f).
-fn read_file(path: &Path) -> Option<Vec<u8>> {
+// Reads a regular file the client named (t=f), if `check` accepts its metadata
+// both before it is opened and after.
+fn read_file(path: &Path, check: impl Fn(&fs::Metadata) -> bool) -> Option<Vec<u8>> {
     if is_special_path(path) {
         return None;
     }
+    let ok = |m: fs::Metadata| m.is_file() && check(&m);
     let real = fs::canonicalize(path).ok()?;
-    if is_special_path(&real) || !fs::metadata(&real).ok()?.is_file() {
+    if is_special_path(&real) || !ok(fs::metadata(&real).ok()?) {
         return None;
     }
     let f = open_nofollow(&real)?;
-    if is_special_path(&path_of(&f)?) {
+    if is_special_path(&path_of(&f)?) || !ok(f.metadata().ok()?) {
         return None;
     }
     read_regular(&f)
+}
+
+// Reads a file whose metadata the client has to know (t=F). The payload is
+// "size:mtime:ctime:inode:path", with the times in ns.
+fn read_verified_file(payload: &[u8]) -> Option<Vec<u8>> {
+    let path = payload.splitn(5, |&b| b == b':').nth(4)?;
+    let given = &payload[..payload.len() - path.len()];
+    let ns = |s: i64, ns: i64| s.checked_mul(1_000_000_000)?.checked_add(ns);
+    read_file(Path::new(OsStr::from_bytes(path)), |m| {
+        let times = (ns(m.mtime(), m.mtime_nsec()), ns(m.ctime(), m.ctime_nsec()));
+        let (Some(mtime), Some(ctime)) = times else {
+            return false;
+        };
+        // Compared as text, since only the canonical form is valid. 0 means
+        // that the file system doesn't have the value.
+        let real = format!("{}:{mtime}:{ctime}:{}:", m.len(), m.ino());
+        ctime != 0 && m.ino() != 0 && real.as_bytes() == given
+    })
 }
 
 // Copies the object behind a POSIX shared memory name, then unlinks it: the
@@ -1014,11 +1035,50 @@ fn decode_png(data: &[u8]) -> Result<(Vec<u8>, i32, i32), DecodeErr> {
     Ok((rgba, w as i32, h as i32))
 }
 
+// Decompresses Zstandard data that has to be exactly `size` bytes long.
+fn inflate_zstd(data: &[u8], size: usize) -> Option<Vec<u8>> {
+    let mut dec = ruzstd::decoding::FrameDecoder::new();
+    dec.set_max_window_size(ZSTD_WINDOW_MAX);
+    let mut out = vec![0; size];
+    if dec.decode_all(data, &mut out).ok()? != size {
+        return None;
+    }
+    // Only that of the last frame, but clients send a single one
+    let sum = dec.get_checksum_from_data();
+    (sum.is_none() || sum == dec.get_calculated_checksum()).then_some(out)
+}
+
+// Reverses the filter of o=p: the rows of one channel after the other, each byte
+// less the one above it, and red and blue less green.
+fn planar_unfilter(mut planes: Vec<u8>, width: usize, channels: usize) -> Vec<u8> {
+    let size = planes.len() / channels;
+    for plane in planes.chunks_exact_mut(size) {
+        for i in width..size {
+            plane[i] = plane[i].wrapping_add(plane[i - width]);
+        }
+    }
+    let mut out = vec![0; planes.len()];
+    for (i, px) in out.chunks_exact_mut(channels).enumerate() {
+        let green = planes[size + i];
+        for (c, v) in px.iter_mut().enumerate() {
+            let less = if c == 0 || c == 2 { green } else { 0 };
+            *v = planes[c * size + i].wrapping_add(less);
+        }
+    }
+    out
+}
+
 // Decodes the payload (already de-base64'd and, for t=f, read from disk) per
 // the command's format/compression into a fresh buffer: RGBA, or the raw
 // palette indices of f=8/f=16. Returns the pixels, size and bytes per pixel.
 fn decode_pixels(c: &Cmd, enc: &[u8]) -> Result<(Vec<u8>, i32, i32, u8), DecodeErr> {
+    if !matches!(c.compress, 0 | b'z' | b's' | b'p') {
+        return Err(DecodeErr::Msg("EINVAL", "unknown compression"));
+    }
     if c.format == 100 {
+        if matches!(c.compress, b's' | b'p') {
+            return Err(DecodeErr::Msg("EINVAL", "PNG data with Zstandard"));
+        }
         let inflated;
         let enc = if c.compress == b'z' {
             inflated = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(enc, MAX_FILE_BYTES)
@@ -1045,17 +1105,29 @@ fn decode_pixels(c: &Cmd, enc: &[u8]) -> Result<(Vec<u8>, i32, i32, u8), DecodeE
     let expected = pixels.saturating_mul(channels);
 
     let inflated;
-    let raw = if c.compress == b'z' {
+    let raw = if c.compress != 0 {
+        if c.compress == b'p' && channels < 3 {
+            return Err(DecodeErr::Msg("EINVAL", "indexed colors with o=p"));
+        }
         if pixels.saturating_mul(bpp) > QUOTA_BYTES {
             return Err(DecodeErr::TooLarge);
         }
-        inflated = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(enc, expected)
-            .ok()
-            .filter(|v| v.len() == expected)
-            .ok_or(DecodeErr::Msg(
-                "EINVAL",
-                "zlib inflate failed or size mismatch",
-            ))?;
+        let data = if c.compress == b'z' {
+            miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(enc, expected)
+                .ok()
+                .filter(|v| v.len() == expected)
+        } else {
+            inflate_zstd(enc, expected)
+        };
+        let data = data.ok_or(DecodeErr::Msg(
+            "EINVAL",
+            "decompression failed or size mismatch",
+        ))?;
+        inflated = if c.compress == b'p' {
+            planar_unfilter(data, c.width as usize, channels)
+        } else {
+            data
+        };
         &inflated[..]
     } else {
         if if c.medium == b'd' {
@@ -1384,7 +1456,7 @@ impl Term {
     // Reads and decodes transmitted pixels, replying itself if that fails.
     // Returns them with their size and bytes per pixel.
     fn load_pixels(&mut self, c: &Cmd, payload: &[u8]) -> Option<(Vec<u8>, i32, i32, u8)> {
-        if !b"dfts".contains(&c.medium) {
+        if !b"dfFts".contains(&c.medium) {
             self.gfx_err(c, "EINVAL", "unknown transmission medium");
             return None;
         }
@@ -1401,7 +1473,8 @@ impl Term {
             let read = match c.medium {
                 b's' => read_shm(&decoded),
                 b't' => read_temp_file(path),
-                _ => read_file(path),
+                b'F' => read_verified_file(&decoded),
+                _ => read_file(path, |_| true),
             };
             let Some(read) = read else {
                 self.gfx_file_err(c, "read failed");
@@ -1598,11 +1671,11 @@ impl Term {
             feature_char(&mut r, 'e', c.report);
         }
         if matches!(c.report, b't' | b'T' | b'q' | b'f') {
-            if matches!(c.medium, b'f' | b't' | b's') {
+            if matches!(c.medium, b'f' | b'F' | b't' | b's') {
                 feature_char(&mut r, 't', c.medium);
             }
-            if c.compress == b'z' {
-                feature_char(&mut r, 'o', b'z');
+            if matches!(c.compress, b'z' | b's' | b'p') {
+                feature_char(&mut r, 'o', c.compress);
             }
             if matches!(c.format, 24 | 100) || (c.report != b'f' && matches!(c.format, 8 | 16)) {
                 feature_uint(&mut r, 'f', c.format);
@@ -1713,6 +1786,8 @@ impl Term {
             b'p' => return self.handle_placement(&c),
             b'a' => return self.handle_animate(&c),
             b'c' => return self.handle_compose(&c),
+            // Would need a token, which this terminal gives to no program
+            b'r' => return self.gfx_err(&c, "EPERM", "reading image data is not allowed"),
             _ => {}
         }
 

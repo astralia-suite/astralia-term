@@ -43,7 +43,7 @@
 
 ## Dependencies
 
-- Allowed: `libc`, `miniz_oxide`, `png`, `xkbcommon`, `wayland-client` and `wayland-protocols` (feature `wayland`), `x11rb` (feature `x11`), and the system libraries `fcft`, `pixman`, `libxkbcommon`, `libxcb` through FFI.
+- Allowed: `libc`, `miniz_oxide`, `ruzstd`, `png`, `xkbcommon`, `wayland-client` and `wayland-protocols` (feature `wayland`), `x11rb` (feature `x11`), and the system libraries `fcft`, `pixman`, `libxkbcommon`, `libxcb` through FFI.
 - `fcft` and `pixman` bindings are hand-written in `src/render/ffi.rs`, with no `bindgen`. Add a function there only when it's called.
 - Ruled out: `winit`, `softbuffer`, `smithay-client-toolkit`, `tokio`/`async-io`, `calloop`, `image`, `fontdue`/`swash`, `vte`, and any GPU path.
 - Code copied or adapted from foot keeps its MIT copyright notice.

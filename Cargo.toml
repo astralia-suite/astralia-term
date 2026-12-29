@@ -21,6 +21,7 @@ xkbcommon = { version = "0.8", default-features = false }
 libc = "0.2"
 miniz_oxide = "0.8"
 png = "0.17"
+ruzstd = "0.9.1"
 
 [profile.release]
 # "s": resident code counts toward RSS (~180 KB less than 3), and parser

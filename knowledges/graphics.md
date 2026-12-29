@@ -15,6 +15,10 @@ Kitty graphics commands, image placements and Unicode placeholders. Sources: `sr
 ## Files
 
 - `t=t` is refused unless the resolved path is in a temp directory and contains `tty-graphics-protocol`. Reading and deleting both go through a checked descriptor of its directory (`/proc/self/fd/<fd>/<name>`), so a path swapped mid-way can't redirect the delete.
+- `t=F` compares the metadata as text, before opening the file and again on the open descriptor. Checking only afterwards would let a program that doesn't know the file make the terminal open it.
+- `a=r` always answers `EPERM`. There is no trusted program here to give a read token to, so `e=r` isn't reported as supported either.
+- `o=s` and `o=p` go through `ruzstd`. It is given a buffer of exactly the expected size and refuses windows over 8 MB, so a small payload can't claim much memory. It doesn't check checksums itself.
+- The release build aborts on a panic, so a decoder that panics on bad data would close the terminal. Fuzz `ruzstd` again before updating it: 0.9.1 took 26 million damaged inputs without a panic.
 - Open client-named files with `O_NONBLOCK`. Opening a FIFO without it hangs the terminal.
 
 ## Store

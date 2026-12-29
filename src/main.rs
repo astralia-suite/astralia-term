@@ -11,7 +11,7 @@ mod render;
 
 use astralia::core::log::{self, Level};
 use astralia::core::palette_file::{self, PaletteFile};
-use astralia::input::{self, KeyAction, KeyEvent, MOD_CTRL, MOD_SHIFT, sym};
+use astralia::input::{self, KeyAction, KeyEvent, MOD_CTRL, MOD_LOCKS, MOD_SHIFT, sym};
 use astralia::term::grid::GridPoint;
 use astralia::term::selection::SelectionKind;
 use astralia::term::{HostEvent, MouseMode, Term};
@@ -82,6 +82,7 @@ struct App {
     sync_armed: bool,
     bell: Timer, // one-shot: ends the visual-bell flash
 
+    key_serial: u32,        // of the last key event
     mouse_button_held: u32, // 0 = none, else 1-3; for 1002 drag reporting
     click_count: u32,       // consecutive same-cell left clicks: char/word/line
     last_click: GridPoint,  // screen coordinates
@@ -299,7 +300,7 @@ impl App {
     /// Shift+PgUp/PgDn/Home/End move the scrollback view.
     fn scrollback_key(&mut self, ev: &KeyEvent) -> bool {
         let t = &mut self.term;
-        if ev.mods != MOD_SHIFT || t.modes.alt_screen {
+        if ev.mods & !MOD_LOCKS != MOD_SHIFT || t.modes.alt_screen {
             return false;
         }
         let page = (t.rows - 1).max(1);
@@ -315,7 +316,8 @@ impl App {
 
     /// Ctrl+Shift+C/V and Shift+Insert: clipboard copy/paste.
     fn clipboard_key(&mut self, ev: &KeyEvent) -> bool {
-        let ctrl_shift = ev.mods == MOD_CTRL | MOD_SHIFT;
+        let mods = ev.mods & !MOD_LOCKS;
+        let ctrl_shift = mods == MOD_CTRL | MOD_SHIFT;
         if ctrl_shift && (ev.sym == 'C' as u32 || ev.sym == 'c' as u32) {
             if let Some(text) = self
                 .term
@@ -330,7 +332,7 @@ impl App {
             return true;
         }
         if (ctrl_shift && (ev.sym == 'V' as u32 || ev.sym == 'v' as u32))
-            || (ev.mods == MOD_SHIFT && ev.sym == sym::INSERT)
+            || (mods == MOD_SHIFT && ev.sym == sym::INSERT)
         {
             self.backend
                 .request_paste(&self.ev, SelectionTarget::Clipboard);
@@ -341,7 +343,8 @@ impl App {
 
     /// Ctrl +/-/0 (with or without Shift): grow, shrink, reset the font size.
     fn font_key(&mut self, ev: &KeyEvent) -> bool {
-        if ev.mods != MOD_CTRL && ev.mods != MOD_CTRL | MOD_SHIFT {
+        let mods = ev.mods & !MOD_LOCKS;
+        if mods != MOD_CTRL && mods != MOD_CTRL | MOD_SHIFT {
             return false;
         }
         let size = match ev.sym {
@@ -582,7 +585,11 @@ impl App {
                 self.set_font(self.font_size, (96.0 * scale).round() as i32);
             }
             BackendEvent::Frame => self.frame_ready = true,
-            BackendEvent::Key(k) => self.key(&k),
+            BackendEvent::Key(mut k) => {
+                self.key_serial = self.key_serial % i32::MAX as u32 + 1;
+                k.serial = self.key_serial;
+                self.key(&k);
+            }
             BackendEvent::Focus(focused) => {
                 self.renderer.focused = focused;
                 self.term.cursor_dirty = true;
@@ -993,6 +1000,7 @@ fn run(opts: Options) -> i32 {
         sync,
         sync_armed: false,
         bell,
+        key_serial: 0,
         mouse_button_held: 0,
         click_count: 0,
         last_click: GridPoint::default(),

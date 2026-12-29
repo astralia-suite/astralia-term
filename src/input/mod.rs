@@ -11,6 +11,11 @@ pub const MOD_SHIFT: u8 = 1 << 0;
 pub const MOD_ALT: u8 = 1 << 1;
 pub const MOD_CTRL: u8 = 1 << 2;
 pub const MOD_SUPER: u8 = 1 << 3;
+pub const MOD_HYPER: u8 = 1 << 4;
+pub const MOD_META: u8 = 1 << 5;
+pub const MOD_CAPS_LOCK: u8 = 1 << 6;
+pub const MOD_NUM_LOCK: u8 = 1 << 7;
+pub const MOD_LOCKS: u8 = MOD_CAPS_LOCK | MOD_NUM_LOCK;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum KeyAction {
@@ -32,6 +37,7 @@ pub struct KeyEvent {
     pub mods: u8,          // MOD_*
     pub action: KeyAction,
     pub utf8: Vec<u8>, // xkb text, Ctrl transformation applied
+    pub serial: u32,   // identifies the event, 1..=i32::MAX
 }
 
 /// Keysyms used directly by the core and the app's shortcuts (xkbcommon-keysyms.h).
@@ -53,6 +59,8 @@ pub mod sym {
     pub const PAGE_DOWN: u32 = 0xff56;
     pub const END: u32 = 0xff57;
     pub const INSERT: u32 = 0xff63;
+    pub const MENU: u32 = 0xff67;
+    pub const KP_SPACE: u32 = 0xff80;
     pub const KP_ENTER: u32 = 0xff8d;
     pub const KP_HOME: u32 = 0xff95;
     pub const KP_LEFT: u32 = 0xff96;
@@ -62,6 +70,7 @@ pub mod sym {
     pub const KP_PAGE_UP: u32 = 0xff9a;
     pub const KP_PAGE_DOWN: u32 = 0xff9b;
     pub const KP_END: u32 = 0xff9c;
+    pub const KP_BEGIN: u32 = 0xff9d;
     pub const KP_INSERT: u32 = 0xff9e;
     pub const KP_DELETE: u32 = 0xff9f;
     pub const KP_0: u32 = 0xffb0;
@@ -70,9 +79,9 @@ pub mod sym {
     pub const DELETE: u32 = 0xffff;
 }
 
-// modifier parameter: 1 + shift(1) + alt(2) + ctrl(4) + super(8)
+// modifier parameter: 1 + the MOD_* bits
 fn mod_param(mods: u8) -> u32 {
-    1 + (mods & (MOD_SHIFT | MOD_ALT | MOD_CTRL | MOD_SUPER)) as u32
+    1 + mods as u32
 }
 
 // CSI/SS3 keys with a final letter: arrows, Home, End, F1-F4
@@ -102,199 +111,201 @@ fn with_alt(out: &mut Vec<u8>, mods: u8, s: &[u8]) {
     out.extend_from_slice(s);
 }
 
-// First code point of a short UTF-8 string; 0 if empty or malformed.
-fn utf8_first_cp(s: &[u8]) -> u32 {
-    let Some(&c) = s.first() else { return 0 };
-    let (mut cp, extra) = match c {
-        _ if c & 0x80 == 0 => (c as u32, 0),
-        _ if c & 0xe0 == 0xc0 => ((c & 0x1f) as u32, 1),
-        _ if c & 0xf0 == 0xe0 => ((c & 0x0f) as u32, 2),
-        _ if c & 0xf8 == 0xf0 => ((c & 0x07) as u32, 3),
-        _ => return 0,
-    };
-    if extra >= s.len() {
-        return 0;
-    }
-    for &cc in &s[1..=extra] {
-        if cc & 0xc0 != 0x80 {
-            return 0;
-        }
-        cp = cp << 6 | (cc & 0x3f) as u32;
-    }
-    cp
-}
-
 fn is_printable_cp(cp: u32) -> bool {
-    cp >= 0x20 && cp != 0x7f
+    cp >= 0x20 && !(0x7f..=0x9f).contains(&cp)
 }
 
-// Encodes ev per the kitty keyboard protocol, using the flags active on the
-// current screen. Bare modifier-key presses/releases are dropped unless
-// REPORT_ALL is set. Adapted from foot's kitty_kbd_protocol().
-fn kitty_encode(ev: &KeyEvent, flags: u8, out: &mut Vec<u8>) {
-    let report_event = flags & kitty_kbd::REPORT_EVENT != 0;
-    let report_all = flags & kitty_kbd::REPORT_ALL != 0;
-    let report_alt = flags & kitty_kbd::REPORT_ALTERNATE != 0;
-    let report_text = flags & kitty_kbd::REPORT_ASSOCIATED != 0;
+/// The text a key produces: none with modifiers other than Shift and the
+/// locks, on release, or for control codes.
+fn key_text(ev: &KeyEvent) -> &str {
+    if ev.action == KeyAction::Release || ev.mods & !(MOD_SHIFT | MOD_LOCKS) != 0 {
+        return "";
+    }
+    let s = std::str::from_utf8(&ev.utf8).unwrap_or("");
+    if s.chars().all(|c| is_printable_cp(c as u32)) {
+        s
+    } else {
+        ""
+    }
+}
 
-    if ev.action == KeyAction::Release && !report_event {
+/// The main-block key a keypad key stands for while keys aren't disambiguated.
+fn without_keypad(s: u32) -> u32 {
+    match s {
+        sym::KP_ENTER => sym::RETURN,
+        sym::KP_HOME => sym::HOME,
+        sym::KP_LEFT => sym::LEFT,
+        sym::KP_UP => sym::UP,
+        sym::KP_RIGHT => sym::RIGHT,
+        sym::KP_DOWN => sym::DOWN,
+        sym::KP_PAGE_UP => sym::PAGE_UP,
+        sym::KP_PAGE_DOWN => sym::PAGE_DOWN,
+        sym::KP_END => sym::END,
+        sym::KP_INSERT => sym::INSERT,
+        sym::KP_DELETE => sym::DELETE,
+        _ => s,
+    }
+}
+
+/// The kitty `CSI` form. `mods` is what to report; `s` the keysym to report.
+fn csi_key(ev: &KeyEvent, s: u32, mods: u8, flags: u8, out: &mut Vec<u8>) {
+    let info = kitty_keys::lookup(s);
+    let key = match info {
+        Some(i) => i.code as u32,
+        None if ev.unshifted_cp != 0 && is_printable_cp(ev.unshifted_cp) => ev.unshifted_cp,
+        None => ev.sym_cp,
+    };
+    if key == 0 {
         return;
     }
-    let info = kitty_keys::lookup(ev.sym);
-    if info.is_some_and(|i| i.is_modifier) && !report_all {
-        return;
-    }
-
-    let plain_mods = ev.mods & !MOD_SHIFT == 0;
-    if !report_all
-        && info.is_none()
-        && plain_mods
-        && ev.action != KeyAction::Release
-        && !ev.utf8.is_empty()
-    {
-        out.extend_from_slice(&ev.utf8);
-        return;
-    }
-
-    let fin = info.map_or(b'u', |i| i.fin) as char;
-    let mods = mod_param(ev.mods);
     let event = match ev.action {
-        KeyAction::Press => 1,
-        KeyAction::Repeat => 2,
-        KeyAction::Release => 3,
+        KeyAction::Repeat if flags & kitty_kbd::REPORT_EVENT != 0 => ":2",
+        KeyAction::Release => ":3",
+        _ => "",
     };
-    let emit_mods = mods > 1 || (report_event && event != 1);
-    let event_suffix = if report_event && event != 1 {
-        format!(":{event}")
+    let text = if flags & kitty_kbd::REPORT_ASSOCIATED != 0 {
+        key_text(ev)
     } else {
-        String::new()
+        ""
     };
+    let serial = flags & kitty_kbd::REPORT_SERIAL != 0;
+    let has_mods = mods != 0 || !event.is_empty();
+    let has_fields = has_mods || !text.is_empty() || serial;
 
-    let mut buf = String::new();
-    if fin != 'u' && fin != '~' {
-        // Arrows, Home/End, F1/F2/F4: legacy CSI form, no numeric key code
-        buf = if emit_mods {
-            format!("\x1b[1;{mods}{event_suffix}{fin}")
-        } else {
-            format!("\x1b[{fin}")
-        };
-    } else {
-        // ev.utf8 has Ctrl's transformation applied, which would corrupt the
-        // reported code point (ctrl+a -> 1, not 97); the keysym is untouched.
-        let mut shifted_cp = ev.sym_cp;
-        if shifted_cp == 0 && !ev.utf8.is_empty() {
-            shifted_cp = utf8_first_cp(&ev.utf8);
-        }
-        let mut key = info.map_or(shifted_cp, |i| i.code as u32);
-        if key == 0 {
-            return;
-        }
-        if info.is_none() && ev.unshifted_cp != 0 && is_printable_cp(ev.unshifted_cp) {
-            key = ev.unshifted_cp;
-        }
-        buf.push_str(&format!("\x1b[{key}"));
-
-        // Only text keys have shifted/base alternates; xkb maps functional keys
-        // such as Delete to control code points (U+007F) that would leak here.
-        if report_alt && info.is_none() {
-            let base_cp = ev.base_cp;
-            let emit_alt = shifted_cp != 0 && shifted_cp != key;
-            let emit_base =
-                base_cp != 0 && base_cp != key && base_cp != shifted_cp && is_printable_cp(base_cp);
-            if emit_alt {
-                buf.push_str(&format!(":{shifted_cp}"));
-            }
-            if emit_base {
-                buf.push_str(&format!("{}:{base_cp}", if emit_alt { "" } else { ":" }));
-            }
-        }
-
-        let text_cp = if report_text
-            && ev.action != KeyAction::Release
-            && ev.utf8.first().is_some_and(|&c| is_printable_cp(c as u32))
-        {
-            utf8_first_cp(&ev.utf8)
-        } else {
-            0
-        };
-        if emit_mods {
-            buf.push_str(&format!(";{mods}{event_suffix}"));
-        }
-        if text_cp != 0 {
-            buf.push_str(&format!("{};{text_cp}", if emit_mods { "" } else { ";" }));
-        }
-        buf.push(fin);
+    out.extend_from_slice(b"\x1b[");
+    if key != 1 || has_fields {
+        let _ = write!(out, "{key}");
     }
-    out.extend_from_slice(buf.as_bytes());
+    // Only text keys have alternates: xkb maps functional keys such as Delete
+    // to control code points (U+007F) that would leak here
+    if flags & kitty_kbd::REPORT_ALTERNATE != 0 && info.is_none() {
+        let shifted = mods & MOD_SHIFT != 0 && ev.sym_cp != 0 && ev.sym_cp != key;
+        if shifted {
+            let _ = write!(out, ":{}", ev.sym_cp);
+        }
+        if ev.base_cp != 0 && ev.base_cp != key && is_printable_cp(ev.base_cp) {
+            let _ = write!(out, "{}:{}", if shifted { "" } else { ":" }, ev.base_cp);
+        }
+    }
+    if has_fields {
+        out.push(b';');
+        if has_mods || serial {
+            let _ = write!(out, "{}{event}", mod_param(mods));
+        }
+    }
+    for (i, c) in text.chars().enumerate() {
+        let _ = write!(out, "{}{}", if i == 0 { ';' } else { ':' }, c as u32);
+    }
+    if serial {
+        let _ = write!(
+            out,
+            "{};{}",
+            if text.is_empty() { ";" } else { "" },
+            ev.serial
+        );
+    }
+    out.push(info.map_or(b'u', |i| i.fin));
 }
 
-/// Appends the bytes a key sends: legacy encoding, or the kitty keyboard
-/// protocol when the active screen has flags pushed/set. Nothing for keys
-/// that send nothing.
+/// The legacy encoding of a key that produces no plain text; false if it has none.
+fn legacy_key(ev: &KeyEvent, s: u32, mods: u8, t: &Term, out: &mut Vec<u8>) -> bool {
+    let app_cursor = t.modes.app_cursor_keys;
+    let ctrl = mods & MOD_CTRL != 0;
+    match s {
+        sym::UP => letter_key(out, 'A', mods, app_cursor),
+        sym::DOWN => letter_key(out, 'B', mods, app_cursor),
+        sym::RIGHT => letter_key(out, 'C', mods, app_cursor),
+        sym::LEFT => letter_key(out, 'D', mods, app_cursor),
+        sym::KP_BEGIN => letter_key(out, 'E', mods, app_cursor),
+        sym::HOME => letter_key(out, 'H', mods, app_cursor),
+        sym::END => letter_key(out, 'F', mods, app_cursor),
+        // F1-F4
+        sym::F1..=0xffc1 => {
+            let fin = ['P', 'Q', 'R', 'S'][(s - sym::F1) as usize];
+            letter_key(out, fin, mods, true)
+        }
+        sym::INSERT => tilde_key(out, 2, mods),
+        sym::DELETE => tilde_key(out, 3, mods),
+        sym::PAGE_UP => tilde_key(out, 5, mods),
+        sym::PAGE_DOWN => tilde_key(out, 6, mods),
+        sym::MENU => tilde_key(out, 29, mods),
+        // F5-F12
+        0xffc2..=0xffc9 => {
+            let n = [15, 17, 18, 19, 20, 21, 23, 24][(s - 0xffc2) as usize];
+            tilde_key(out, n, mods)
+        }
+        sym::BACKSPACE => with_alt(out, mods, if ctrl { b"\x08" } else { b"\x7f" }),
+        sym::TAB | sym::ISO_LEFT_TAB if mods & MOD_SHIFT != 0 => with_alt(out, mods, b"\x1b[Z"),
+        sym::TAB => with_alt(out, mods, b"\t"),
+        sym::RETURN if ev.sym == sym::KP_ENTER && t.modes.app_keypad => {
+            out.extend_from_slice(b"\x1bOM")
+        }
+        sym::RETURN => with_alt(out, mods, b"\r"),
+        sym::ESCAPE => with_alt(out, mods, b"\x1b"),
+        _ if kitty_keys::lookup(s).is_some() && ev.utf8.is_empty() => return false,
+        _ if mods & (MOD_SUPER | MOD_HYPER | MOD_META) != 0 => return false,
+        sym::SPACE if ctrl => with_alt(out, mods, b"\0"),
+        _ => {
+            // Ctrl drops the case of a letter, so Shift would be lost
+            let letter = |cp| char::from_u32(cp).is_some_and(char::is_alphabetic);
+            if ctrl && mods & MOD_SHIFT != 0 && letter(ev.unshifted_cp) && letter(ev.sym_cp) {
+                return false;
+            }
+            if !ev.utf8.is_empty() {
+                with_alt(out, mods, &ev.utf8);
+            }
+        }
+    }
+    true
+}
+
+/// Appends the bytes a key sends: its text, its legacy encoding, or the kitty
+/// keyboard protocol's `CSI` form, by the flags active on the current screen.
+/// Nothing for keys that send nothing.
 pub fn encode(ev: &KeyEvent, t: &Term, out: &mut Vec<u8>) {
     let flags = t.kitty_kbd_flags();
-    if flags != 0 {
-        return kitty_encode(ev, flags, out);
+    let report_all = flags & kitty_kbd::REPORT_ALL != 0;
+    let released = ev.action == KeyAction::Release;
+    if released && flags & kitty_kbd::REPORT_EVENT == 0 {
+        return;
     }
-    if ev.action == KeyAction::Release {
+    let is_modifier = kitty_keys::lookup(ev.sym).is_some_and(|i| i.is_modifier);
+    if is_modifier && !report_all {
         return;
     }
 
-    let mods = ev.mods;
-    let app_cursor = t.modes.app_cursor_keys;
-    match ev.sym {
-        sym::UP | sym::KP_UP => return letter_key(out, 'A', mods, app_cursor),
-        sym::DOWN | sym::KP_DOWN => return letter_key(out, 'B', mods, app_cursor),
-        sym::RIGHT | sym::KP_RIGHT => return letter_key(out, 'C', mods, app_cursor),
-        sym::LEFT | sym::KP_LEFT => return letter_key(out, 'D', mods, app_cursor),
-        sym::HOME | sym::KP_HOME => return letter_key(out, 'H', mods, app_cursor),
-        sym::END | sym::KP_END => return letter_key(out, 'F', mods, app_cursor),
-        s @ sym::F1..=0xffc1 => {
-            return letter_key(
-                out,
-                ['P', 'Q', 'R', 'S'][(s - sym::F1) as usize],
-                mods,
-                true,
-            );
-        } // F1-F4
-        sym::INSERT | sym::KP_INSERT => return tilde_key(out, 2, mods),
-        sym::DELETE | sym::KP_DELETE => return tilde_key(out, 3, mods),
-        sym::PAGE_UP | sym::KP_PAGE_UP => return tilde_key(out, 5, mods),
-        sym::PAGE_DOWN | sym::KP_PAGE_DOWN => return tilde_key(out, 6, mods),
-        s @ 0xffc2..=0xffc9 => {
-            return tilde_key(
-                out,
-                [15, 17, 18, 19, 20, 21, 23, 24][(s - 0xffc2) as usize],
-                mods,
-            );
-        } // F5-F12
-        sym::BACKSPACE => {
-            return with_alt(
-                out,
-                mods,
-                if mods & MOD_CTRL != 0 {
-                    b"\x08"
-                } else {
-                    b"\x7f"
-                },
-            );
+    if !report_all {
+        let text = key_text(ev);
+        if !text.is_empty() {
+            return out.extend_from_slice(text.as_bytes());
         }
-        sym::ISO_LEFT_TAB => return out.extend_from_slice(b"\x1b[Z"),
-        sym::TAB if mods & MOD_SHIFT != 0 => return out.extend_from_slice(b"\x1b[Z"),
-        sym::TAB => return with_alt(out, mods, b"\t"),
-        sym::RETURN => return with_alt(out, mods, b"\r"),
-        sym::KP_ENTER if t.modes.app_keypad => return out.extend_from_slice(b"\x1bOM"),
-        sym::KP_ENTER => return with_alt(out, mods, b"\r"),
-        sym::ESCAPE => return with_alt(out, mods, b"\x1b"),
-        sym::SPACE if mods & MOD_CTRL != 0 => return with_alt(out, mods, b"\0"),
-        _ => {}
     }
 
-    if (sym::KP_0..=sym::KP_9).contains(&ev.sym) && t.modes.app_keypad && mods & !MOD_SHIFT == 0 {
-        out.extend_from_slice(&[0x1b, b'O', b'p' + (ev.sym - sym::KP_0) as u8]);
+    let plain_mods = ev.mods & !MOD_LOCKS;
+    let disambiguate = report_all || flags & kitty_kbd::DISAMBIGUATE != 0;
+    let s = if disambiguate {
+        ev.sym
+    } else {
+        without_keypad(ev.sym)
+    };
+    // These keep their bytes, so `reset` can be typed after a crash
+    if !report_all && plain_mods == 0 && matches!(s, sym::RETURN | sym::TAB | sym::BACKSPACE) {
+        if !released {
+            legacy_key(ev, s, 0, t, out);
+        }
         return;
     }
-    with_alt(out, mods, &ev.utf8);
+    let report_event = ev.action != KeyAction::Press && flags & kitty_kbd::REPORT_EVENT != 0;
+    if !disambiguate && !report_event && legacy_key(ev, s, plain_mods, t, out) {
+        return;
+    }
+    // Alternates and serials only add to a CSI form, they don't change its modifiers
+    let mods = if flags & !(kitty_kbd::REPORT_ALTERNATE | kitty_kbd::REPORT_SERIAL) == 0 {
+        plain_mods
+    } else {
+        ev.mods
+    };
+    csi_key(ev, s, mods, flags, out);
 }
 
 fn mouse_mod_bits(mods: u8) -> u32 {
@@ -449,7 +460,7 @@ mod tests {
             b"\x1b[1;5A"
         );
         let enter = key(sym::RETURN, '\r' as u32, 0, b"\r", KeyAction::Press);
-        assert_eq!(enc(&enter, &t), b"\x1b[13u"); // disambiguated from a literal CR
+        assert_eq!(enc(&enter, &t), b"\r"); // so `reset` can still be typed
         assert_eq!(
             enc(
                 &key(sym::RETURN, '\r' as u32, MOD_CTRL, b"\r", KeyAction::Press),
@@ -513,7 +524,7 @@ mod tests {
             base_cp: 0x08,
             ..key(sym::BACKSPACE, 0x08, 0, b"\x08", KeyAction::Press)
         };
-        assert_eq!(enc(&bksp, &t), b"\x1b[127u");
+        assert_eq!(enc(&bksp, &t), b"\x7f");
 
         t.feed(b"\x1b[<u"); // pop back to the never-touched base level
         assert_eq!(t.kitty_kbd_flags(), 0);
@@ -523,6 +534,176 @@ mod tests {
         assert_eq!(t.kitty_kbd_flags(), 0);
         assert_eq!(enc(&a_press, &t), b"a");
         let _ = XK_A;
+    }
+
+    fn term(flags: u8) -> Term {
+        let mut t = Term::new(80, 24);
+        t.feed(format!("\x1b[={flags}u").as_bytes());
+        assert_eq!(t.kitty_kbd_flags(), flags);
+        t
+    }
+
+    fn letter(shifted: bool, mods: u8, action: KeyAction) -> KeyEvent {
+        let c = if shifted { b'A' } else { b'a' };
+        KeyEvent {
+            unshifted_cp: 'a' as u32,
+            base_cp: 'a' as u32,
+            ..key(c as u32, c as u32, mods, &[c], action)
+        }
+    }
+
+    #[test]
+    fn enter_tab_backspace() {
+        use KeyAction::*;
+        for (s, byte) in [
+            (sym::RETURN, b'\r'),
+            (sym::TAB, b'\t'),
+            (sym::BACKSPACE, 0x7f),
+        ] {
+            for flags in [0, 1, 2, 3, 7, 0b10111, 0b100011] {
+                for mods in [0, MOD_NUM_LOCK, MOD_CAPS_LOCK] {
+                    let k = |action| key(s, byte as u32, mods, &[byte], action);
+                    assert_eq!(enc(&k(Press), &term(flags)), [byte]);
+                    assert_eq!(enc(&k(Repeat), &term(flags)), [byte]);
+                    assert_eq!(enc(&k(Release), &term(flags)), b"");
+                }
+            }
+        }
+        let enter = |mods, action| key(sym::RETURN, 13, mods, b"\r", action);
+        assert_eq!(enc(&enter(0, Press), &term(8)), b"\x1b[13u");
+        assert_eq!(enc(&enter(0, Release), &term(10)), b"\x1b[13;1:3u");
+        assert_eq!(enc(&enter(MOD_SHIFT, Press), &term(1)), b"\x1b[13;2u");
+        // control codes are never reported as text
+        assert_eq!(enc(&enter(0, Press), &term(24)), b"\x1b[13u");
+    }
+
+    #[test]
+    fn keypad() {
+        let kp5 = key(0xffb5, '5' as u32, MOD_NUM_LOCK, b"5", KeyAction::Press);
+        for flags in [0, 1, 7, 0b110111] {
+            assert_eq!(enc(&kp5, &term(flags)), b"5");
+        }
+        assert_eq!(enc(&kp5, &term(8)), b"\x1b[57404;129u");
+        assert_eq!(enc(&kp5, &term(24)), b"\x1b[57404;129;53u");
+        let home = key(sym::KP_HOME, 0, 0, b"", KeyAction::Press);
+        assert_eq!(enc(&home, &term(0)), b"\x1b[H");
+        assert_eq!(enc(&home, &term(1)), b"\x1b[57423u");
+        let begin = key(sym::KP_BEGIN, 0, 0, b"", KeyAction::Press);
+        assert_eq!(enc(&begin, &term(0)), b"\x1b[E");
+        assert_eq!(enc(&begin, &term(1)), b"\x1b[E");
+    }
+
+    #[test]
+    fn flags_do_not_imply_disambiguate() {
+        use KeyAction::*;
+        let ctrl_a = |action| KeyEvent {
+            utf8: vec![1],
+            ..letter(false, MOD_CTRL, action)
+        };
+        let esc = |action| key(sym::ESCAPE, 0x1b, 0, b"\x1b", action);
+        let up = |action| key(sym::UP, 0, 0, b"", action);
+        for flags in [2, 4, 16, 32, 0b110110] {
+            let mut t = term(flags);
+            t.modes.app_cursor_keys = true;
+            assert_eq!(enc(&ctrl_a(Press), &t), b"\x01");
+            assert_eq!(enc(&esc(Press), &t), b"\x1b");
+            assert_eq!(enc(&up(Press), &t), b"\x1bOA");
+        }
+        assert_eq!(enc(&ctrl_a(Repeat), &term(4)), b"\x01");
+        assert_eq!(enc(&ctrl_a(Repeat), &term(2)), b"\x1b[97;5:2u");
+        assert_eq!(enc(&ctrl_a(Release), &term(2)), b"\x1b[97;5:3u");
+        assert_eq!(enc(&up(Release), &term(2)), b"\x1b[1;1:3A");
+        assert_eq!(enc(&esc(Release), &term(2)), b"\x1b[27;1:3u");
+        assert_eq!(enc(&esc(Press), &term(1)), b"\x1b[27u");
+    }
+
+    #[test]
+    fn alternates_and_text() {
+        use KeyAction::*;
+        let t = term(0b1100);
+        assert_eq!(enc(&letter(true, MOD_SHIFT, Press), &t), b"\x1b[97:65;2u");
+        // Caps Lock alone also yields 'A', but Shift isn't held
+        let caps = letter(true, MOD_CAPS_LOCK, Press);
+        assert_eq!(enc(&caps, &t), b"\x1b[97;65u");
+        let cyrillic = KeyEvent {
+            unshifted_cp: 0x441,
+            base_cp: 'c' as u32,
+            ..key(0x6d3, 0x441, MOD_CTRL, b"\x03", Press)
+        };
+        assert_eq!(enc(&cyrillic, &t), b"\x1b[1089::99;5u");
+
+        let t = term(0b11000);
+        assert_eq!(enc(&letter(true, MOD_SHIFT, Press), &t), b"\x1b[97;2;65u");
+        assert_eq!(enc(&letter(false, 0, Press), &t), b"\x1b[97;;97u");
+        assert_eq!(enc(&letter(false, MOD_ALT, Press), &t), b"\x1b[97;3u");
+        let two = KeyEvent {
+            utf8: "e\u{301}".into(),
+            ..letter(false, 0, Press)
+        };
+        assert_eq!(enc(&two, &t), b"\x1b[97;;101:769u");
+    }
+
+    #[test]
+    fn legacy_modifiers() {
+        use KeyAction::Press;
+        let t = term(0);
+        let tab = |mods| key(sym::TAB, 9, mods, b"\t", Press);
+        assert_eq!(enc(&tab(MOD_SHIFT), &t), b"\x1b[Z");
+        assert_eq!(enc(&tab(MOD_SHIFT | MOD_ALT), &t), b"\x1b\x1b[Z");
+        assert_eq!(enc(&key(0xfe51, 0, MOD_ALT, b"", Press), &t), b""); // dead_acute
+
+        let ctrl_shift_a = KeyEvent {
+            utf8: vec![1],
+            ..letter(true, MOD_CTRL | MOD_SHIFT | MOD_NUM_LOCK, Press)
+        };
+        assert_eq!(enc(&ctrl_shift_a, &t), b"\x1b[97;6u");
+        let ctrl_underscore = KeyEvent {
+            unshifted_cp: '-' as u32,
+            ..key('_' as u32, '_' as u32, MOD_CTRL | MOD_SHIFT, b"\x1f", Press)
+        };
+        assert_eq!(enc(&ctrl_underscore, &t), b"\x1f");
+        assert_eq!(enc(&letter(false, MOD_ALT, Press), &t), b"\x1ba");
+        assert_eq!(enc(&letter(false, MOD_SUPER, Press), &t), b"\x1b[97;9u");
+
+        // locks: absent from legacy forms, present in the enhanced ones
+        let up = key(sym::UP, 0, MOD_NUM_LOCK, b"", Press);
+        assert_eq!(enc(&up, &t), b"\x1b[A");
+        assert_eq!(enc(&up, &term(1)), b"\x1b[1;129A");
+        let caps_a = letter(true, MOD_CAPS_LOCK, Press);
+        assert_eq!(enc(&caps_a, &term(1)), b"A");
+        let hyper_up = key(sym::UP, 0, MOD_HYPER | MOD_META, b"", Press);
+        assert_eq!(enc(&hyper_up, &t), b"\x1b[1;49A");
+    }
+
+    #[test]
+    fn extra_functional_keys() {
+        let press = |s| key(s, 0, 0, b"", KeyAction::Press);
+        assert_eq!(enc(&press(0xffca), &term(1)), b"\x1b[57376u"); // F13
+        assert_eq!(enc(&press(0xffe0), &term(0)), b"\x1b[57398u"); // F35, no legacy form
+        assert_eq!(enc(&press(0x1008ff13), &term(1)), b"\x1b[57439u"); // raise volume
+        assert_eq!(enc(&press(sym::MENU), &term(0)), b"\x1b[29~");
+        assert_eq!(enc(&press(sym::MENU), &term(1)), b"\x1b[57363u");
+        // modifier keys, locks included, only with report-all
+        let shift = key(0xffe1, 0, MOD_SHIFT, b"", KeyAction::Press);
+        assert_eq!(enc(&shift, &term(7)), b"");
+        assert_eq!(enc(&shift, &term(8)), b"\x1b[57441;2u");
+        assert_eq!(enc(&press(0xff7f), &term(1)), b"");
+        assert_eq!(enc(&press(0xfe03), &term(8)), b"\x1b[57453u");
+    }
+
+    #[test]
+    fn serials() {
+        let with = |ev: KeyEvent, serial| KeyEvent { serial, ..ev };
+        let press = KeyAction::Press;
+        let ctrl_a = with(letter(false, MOD_CTRL, press), 4711);
+        assert_eq!(enc(&ctrl_a, &term(33)), b"\x1b[97;5;;4711u");
+        let up = with(key(sym::UP, 0, 0, b"", press), 4712);
+        assert_eq!(enc(&up, &term(33)), b"\x1b[1;1;;4712A");
+        let page_up = with(key(sym::PAGE_UP, 0, MOD_SHIFT, b"", press), 4713);
+        assert_eq!(enc(&page_up, &term(33)), b"\x1b[5;2;;4713~");
+        let a = with(letter(false, 0, press), 4714);
+        assert_eq!(enc(&a, &term(56)), b"\x1b[97;1;97;4714u");
+        assert_eq!(enc(&a, &term(33)), b"a");
     }
 
     #[test]

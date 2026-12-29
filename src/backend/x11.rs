@@ -1,6 +1,6 @@
 //! X11 backend: xcb (through x11rb's `XCBConnection`) + MIT-SHM, keyboard
 //! via xkbcommon-x11. Port of `x11.c`.
-use super::{BackendEvent, CursorShape, SelectionTarget, TOKEN_BASE};
+use super::{BackendEvent, CursorShape, Keyboard, SelectionTarget, TOKEN_BASE};
 use crate::event_loop::{EPOLLIN, EventLoop, Timer};
 use crate::render::ffi::{
     PIXMAN_A8R8G8B8, PIXMAN_X8R8G8B8, pixman_image_create_bits, pixman_image_t, pixman_image_unref,
@@ -85,8 +85,7 @@ pub struct X11 {
     /// Looked ahead while collapsing an autorepeat release/press pair.
     pending_event: Option<Event>,
 
-    keymap: xkbc::Keymap,
-    xkb_state: xkbc::State,
+    kbd: Keyboard,
     kbd_device: i32,
 
     width: i32,
@@ -186,8 +185,7 @@ impl X11 {
             return Err("no core keyboard device".into());
         }
         let ctx = xkbc::Context::new(xkbc::CONTEXT_NO_FLAGS);
-        let (keymap, xkb_state) =
-            load_keymap(&ctx, &conn, kbd_device).ok_or("failed to load keymap")?;
+        let kbd = load_keymap(&ctx, &conn, kbd_device).ok_or("failed to load keymap")?;
         // Follow keymap and modifier-state changes (from xkbcommon's examples)
         let nkn = xkb::NKNDetail::KEYCODES;
         let state_parts = xkb::StatePart::MODIFIER_BASE
@@ -312,8 +310,7 @@ impl X11 {
             paste: None,
             have_shm,
             pending_event: None,
-            keymap,
-            xkb_state,
+            kbd,
             kbd_device,
             width,
             height,
@@ -345,16 +342,11 @@ impl X11 {
     }
 
     fn mods(&self) -> u8 {
-        super::xkb_mods(&self.xkb_state)
+        self.kbd.mods()
     }
 
-    fn emit_key(&self, code: u32, action: KeyAction, out: &mut Vec<BackendEvent>) {
-        out.push(BackendEvent::Key(super::xkb_key(
-            &self.xkb_state,
-            &self.keymap,
-            code,
-            action,
-        )));
+    fn emit_key(&mut self, code: u32, action: KeyAction, out: &mut Vec<BackendEvent>) {
+        out.push(BackendEvent::Key(self.kbd.key(code, action)));
     }
 
     fn sel_atom(&self, t: SelectionTarget) -> u32 {
@@ -783,7 +775,7 @@ impl X11 {
     fn reload_keymap(&mut self) {
         let ctx = xkbc::Context::new(xkbc::CONTEXT_NO_FLAGS);
         match load_keymap(&ctx, &self.conn, self.kbd_device) {
-            Some((km, st)) => (self.keymap, self.xkb_state) = (km, st),
+            Some(kbd) => self.kbd = kbd,
             None => log_err!("x11", "failed to load keymap"),
         }
     }
@@ -831,13 +823,13 @@ impl X11 {
                 self.reload_keymap()
             }
             Event::XkbStateNotify(e) if i32::from(e.device_id) == self.kbd_device => {
-                self.xkb_state.update_mask(
-                    u16::from(e.base_mods).into(),
-                    u16::from(e.latched_mods).into(),
-                    u16::from(e.locked_mods).into(),
-                    e.base_group as u32,
-                    e.latched_group as u32,
-                    u8::from(e.locked_group).into(),
+                self.kbd.update_mask(
+                    [e.base_mods, e.latched_mods, e.locked_mods].map(|m| u16::from(m).into()),
+                    [
+                        e.base_group as u32,
+                        e.latched_group as u32,
+                        u8::from(e.locked_group).into(),
+                    ],
                 );
             }
             Event::Expose(e) => {
@@ -908,9 +900,11 @@ impl X11 {
             Event::FocusIn(e) | Event::FocusOut(e)
                 if e.mode != NotifyMode::GRAB && e.mode != NotifyMode::UNGRAB =>
             {
-                out.push(BackendEvent::Focus(
-                    e.response_type & 0x7f == x11rb::protocol::xproto::FOCUS_IN_EVENT,
-                ));
+                let focused = e.response_type & 0x7f == x11rb::protocol::xproto::FOCUS_IN_EVENT;
+                if !focused {
+                    self.kbd.forget_keys();
+                }
+                out.push(BackendEvent::Focus(focused));
             }
             Event::ClientMessage(e)
                 if e.type_ == self.atoms.WM_PROTOCOLS
@@ -990,11 +984,7 @@ impl Drop for X11 {
     }
 }
 
-fn load_keymap(
-    ctx: &xkbc::Context,
-    conn: &XCBConnection,
-    device: i32,
-) -> Option<(xkbc::Keymap, xkbc::State)> {
+fn load_keymap(ctx: &xkbc::Context, conn: &XCBConnection, device: i32) -> Option<Keyboard> {
     let km = xkbc::x11::keymap_new_from_device(ctx, conn, device, xkbc::KEYMAP_COMPILE_NO_FLAGS);
     if km.get_raw_ptr().is_null() {
         std::mem::forget(km); // a null keymap must not be unreferenced
@@ -1005,7 +995,7 @@ fn load_keymap(
         std::mem::forget(st);
         return None;
     }
-    Some((km, st))
+    Some(Keyboard::new(km, st))
 }
 
 #[cfg(test)]

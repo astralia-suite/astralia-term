@@ -47,8 +47,13 @@ pub mod kitty_kbd {
     pub const REPORT_ALTERNATE: u8 = 1 << 2;
     pub const REPORT_ALL: u8 = 1 << 3;
     pub const REPORT_ASSOCIATED: u8 = 1 << 4;
-    pub const SUPPORTED: u8 =
-        DISAMBIGUATE | REPORT_EVENT | REPORT_ALTERNATE | REPORT_ALL | REPORT_ASSOCIATED;
+    pub const REPORT_SERIAL: u8 = 1 << 5;
+    pub const SUPPORTED: u8 = DISAMBIGUATE
+        | REPORT_EVENT
+        | REPORT_ALTERNATE
+        | REPORT_ALL
+        | REPORT_ASSOCIATED
+        | REPORT_SERIAL;
 }
 
 #[repr(C)]

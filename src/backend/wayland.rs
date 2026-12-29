@@ -4,7 +4,7 @@
 //!
 //! Protocol objects dispatch into `State`, which collects `BackendEvent`s.
 //! Everything else is released by the compositor when the connection closes.
-use super::{BackendEvent, CursorShape, SelectionTarget, TOKEN_BASE};
+use super::{BackendEvent, CursorShape, Keyboard, SelectionTarget, TOKEN_BASE};
 use crate::event_loop::{EPOLLIN, EventLoop, Timer};
 use crate::render::ffi::{
     PIXMAN_A8R8G8B8, pixman_image_create_bits, pixman_image_t, pixman_image_unref,
@@ -217,8 +217,7 @@ struct State {
     axis_touched: [bool; 2],
 
     xkb_ctx: xkb::Context,
-    keymap: Option<xkb::Keymap>,
-    xkb_state: Option<xkb::State>,
+    xkb: Option<Keyboard>, // from the compositor's keymap
 
     // Key repeat is client-side on Wayland
     repeat: Timer,
@@ -235,13 +234,12 @@ impl State {
     }
 
     fn mods(&self) -> u8 {
-        self.xkb_state.as_ref().map_or(0, super::xkb_mods)
+        self.xkb.as_ref().map_or(0, Keyboard::mods)
     }
 
     fn emit_key(&mut self, code: u32, action: KeyAction) {
-        if let (Some(st), Some(km)) = (&self.xkb_state, &self.keymap) {
-            self.out
-                .push(BackendEvent::Key(super::xkb_key(st, km, code, action)));
+        if let Some(k) = &mut self.xkb {
+            self.out.push(BackendEvent::Key(k.key(code, action)));
         }
     }
 
@@ -362,8 +360,7 @@ impl Wayland {
             axis_remainder: [0.0; 2],
             axis_touched: [false; 2],
             xkb_ctx: xkb::Context::new(xkb::CONTEXT_NO_FLAGS),
-            keymap: None,
-            xkb_state: None,
+            xkb: None,
             repeat,
             repeat_rate: 25,
             repeat_delay: 600,
@@ -949,8 +946,8 @@ impl Dispatch<WlKeyboard, ()> for State {
                 };
                 match km {
                     Ok(Some(km)) => {
-                        st.xkb_state = Some(xkb::State::new(&km));
-                        st.keymap = Some(km);
+                        let state = xkb::State::new(&km);
+                        st.xkb = Some(Keyboard::new(km, state));
                     }
                     _ => log_err!("wayland", "failed to compile keymap"),
                 }
@@ -958,13 +955,16 @@ impl Dispatch<WlKeyboard, ()> for State {
             wl_keyboard::Event::Enter { .. } => st.out.push(BackendEvent::Focus(true)),
             wl_keyboard::Event::Leave { .. } => {
                 st.repeat_stop();
+                if let Some(k) = &mut st.xkb {
+                    k.forget_keys();
+                }
                 st.out.push(BackendEvent::Focus(false));
             }
             wl_keyboard::Event::Key {
                 serial, key, state, ..
             } => {
                 st.last_serial = serial;
-                if st.xkb_state.is_none() {
+                if st.xkb.is_none() {
                     return;
                 }
                 let code = key + 8;
@@ -977,9 +977,9 @@ impl Dispatch<WlKeyboard, ()> for State {
                 }
                 st.emit_key(code, KeyAction::Press);
                 let repeats = st
-                    .keymap
+                    .xkb
                     .as_ref()
-                    .is_some_and(|k| k.key_repeats(xkb::Keycode::new(code)));
+                    .is_some_and(|k| k.keymap.key_repeats(xkb::Keycode::new(code)));
                 if st.repeat_rate > 0 && repeats {
                     st.repeat_key = code;
                     st.repeat.set(
@@ -995,8 +995,8 @@ impl Dispatch<WlKeyboard, ()> for State {
                 group,
                 ..
             } => {
-                if let Some(s) = st.xkb_state.as_mut() {
-                    s.update_mask(mods_depressed, mods_latched, mods_locked, 0, 0, group);
+                if let Some(k) = &mut st.xkb {
+                    k.update_mask([mods_depressed, mods_latched, mods_locked], [0, 0, group]);
                 }
             }
             wl_keyboard::Event::RepeatInfo { rate, delay } => {

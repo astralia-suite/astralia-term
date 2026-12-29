@@ -1,7 +1,7 @@
 //! Sixel body decoder, adapted from foot's sixel.c decode algorithm
 //! (Copyright (c) 2019 Daniel Eklöf, MIT; see LICENSE) and its hsl.c color
 //! conversion. A pure buffer-in/pixmap-out function: no incremental streaming
-//! and no grid coupling (scroll/erase come from the graphics anchor cell), and
+//! and no grid coupling (that is up to `graphics.rs`), and
 //! no Pan/Pad pixel-doubling: the aspect-ratio parameters are accepted but
 //! ignored, since real-world producers leave them at their 1:1 default.
 

@@ -38,7 +38,7 @@
 - `hyperlink.rs`: Hash-deduplicated `(id, uri)` table for OSC 8; cells store a 16-bit handle behind `attr::LINK`.
 - `url.rs`: Link under a cell (OSC 8 or wrapped plain-text URL), per-row link mask, hover range, allowed `SCHEMES`.
 - `selection.rs`: Character/word/line selection, drag extension, row spans, UTF-8 extraction, scroll and resize adjustment, clearing on overwrite.
-- `graphics.rs`: Kitty graphics APC: control data, chunking, direct/file/temp/shm media, formats 8/16/24/32/100, `o=z`, 64 MB store with transient-first LRU eviction, placements with `z`.
+- `graphics.rs`: Kitty graphics APC: control data, chunking, direct/file/temp/shm media, formats 8/16/24/32/100, `o=z`, 64 MB store with transient-first LRU eviction, placements with their own position, scrolling, resizing and `z`.
 - `kitty_placeholder.rs`: Unicode-placeholder diacritic decode and left-neighbor inheritance for virtual placements.
 - `kitty_diacritics.rs`: Generated kitty placeholder diacritic table; do not edit.
 - `sixel.rs`: Sixel DCS body decoder (raster attributes, RGB/HLS registers, repeats, bands) into a straight-alpha RGBA image.

@@ -2,14 +2,13 @@
 //! quota (LRU eviction), virtual and non-virtual placements.
 //!
 //! A placement is either virtual (`a=p,U=1`), the cols x rows grid a
-//! Unicode-placeholder run divides an image's pixels into; or non-virtual
-//! (`a=p`/`a=T` without `U=1`, or a decoded sixel), anchored by a single
-//! `attr::IMAGE` cell at its top-left and drawn over the cols x rows cells
-//! below and right of it. `placement_id` is the client's `p=` key (0 = none)
-//! and is only unique per image; a non-virtual placement also gets a
-//! store-wide unique `handle`, which its anchor cell carries in `ul`.
+//! Unicode-placeholder run divides an image into; or non-virtual (`a=p`/`a=T`
+//! without `U=1`, or a decoded sixel), drawn at its own position on one of the
+//! screens. Text never affects a non-virtual placement: only scrolling, resizing,
+//! `ESC[2J`, a reset and `a=d` do. `placement_id` is the client's `p=` key
+//! (0 = none) and is only unique per image.
 use super::Term;
-use super::grid::{Cell, attr};
+use super::grid::{Grid, GridPoint};
 use crate::core::base64;
 use crate::log_dbg;
 use std::collections::{HashMap, HashSet};
@@ -40,25 +39,128 @@ pub struct Image {
     anonymous: bool,       // the client doesn't know its id
 }
 
-/// Source rectangle of an image, in pixels. w <= 0 or h <= 0 means the whole image.
+/// A rectangle in pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct SrcRect {
+pub struct Rect {
     pub x: i32,
     pub y: i32,
     pub w: i32,
     pub h: i32,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Placement {
     pub image_id: u32,
     pub placement_id: u32,
-    pub handle: u32, // non_virtual only
-    pub cols: i32,
-    pub rows: i32,
-    pub src: SrcRect, // resolved, in-bounds
     pub non_virtual: bool,
+    alt: bool,    // on the alternate screen
+    pub row: i32, // live row of the first row not clipped; negative in the scrollback
+    pub col: i32,
+    pub cols: i32, // cells covered, clipped rows included
+    pub rows: i32,
+    pub clip: (i32, i32), // rows cut off at the top and bottom by scrolling within margins
+    pub src: Rect,        // in-bounds part of the image to show
+    pub dest: Rect,       // where to draw it, from the top left of the unclipped cells
+    pub sampling: u8,     // 'k' key: 0 linear, 1 linear within `src`, 2 nearest
     pub z: i32, // stacking order: < 0 under text, < Z_UNDER_BG under non-default backgrounds
+    moved_left: i32, // columns, to keep it in view on a narrower screen
+    placed: Placed,
+}
+
+// The size keys of a placement and the cell size they were given for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Placed {
+    cols: i32, // 'c=' and 'r=', 0 if not given
+    rows: i32,
+    x: i32, // 'X=' and 'Y='
+    y: i32,
+    cell: (i32, i32),
+}
+
+// No real placement is larger, and the pixel sizes below can't overflow.
+const MAX_CELLS: i32 = 10_000;
+
+impl Placement {
+    /// Displayed on the normal (`false`) or the alternate screen (`true`).
+    pub fn is_on(&self, alt: bool) -> bool {
+        self.non_virtual && self.alt == alt
+    }
+
+    /// Live row below the last row not clipped.
+    pub fn bottom(&self) -> i32 {
+        self.row + self.rows - self.clip.0 - self.clip.1
+    }
+
+    fn covers_col(&self, col: i32) -> bool {
+        (self.col..self.col + self.cols).contains(&col)
+    }
+
+    fn covers_row(&self, row: i32) -> bool {
+        (self.row..self.bottom()).contains(&row)
+    }
+
+    // Cuts off what is outside rows [top, bottom].
+    fn clip_to(&mut self, top: i32, bottom: i32) {
+        let above = (top - self.row).max(0);
+        self.clip.0 += above;
+        self.row += above;
+        self.clip.1 += (self.bottom() - bottom - 1).max(0);
+    }
+
+    // Sets the size for the given cell size. Always from the size keys and the
+    // original cell size, so that rounding errors don't add up.
+    fn fit(&mut self, (cw, ch): (i32, i32)) {
+        let (cw, ch) = (cw as u64, ch as u64);
+        let k = self.placed;
+        let (pw, ph) = (k.cell.0 as u64, k.cell.1 as u64);
+        let (sw, sh) = (self.src.w as u64, self.src.h as u64);
+        let (c, r) = (k.cols as u64, k.rows as u64);
+        let x = (k.x as u64 * cw / pw).min(cw - 1);
+        let y = (k.y as u64 * ch / ph).min(ch - 1);
+        // The offsets take from the cells asked for, they don't add to them
+        let (w, h) = ((c * cw).saturating_sub(x), (r * ch).saturating_sub(y));
+        let (w, h) = match (c, r) {
+            (0, 0) => {
+                let (num, den) = if cw * ph <= ch * pw {
+                    (cw, pw)
+                } else {
+                    (ch, ph)
+                };
+                (sw * num / den, sh * num / den)
+            }
+            (0, _) => ((h * sw).div_ceil(sh), h),
+            (_, 0) => (w, (w * sh).div_ceil(sw)),
+            _ => (w, h),
+        };
+        let max = MAX_CELLS as u64;
+        let (w, h) = (w.clamp(1, max * cw - x), h.clamp(1, max * ch - y));
+        self.cols = (x + w).div_ceil(cw) as i32;
+        self.rows = (y + h).div_ceil(ch) as i32;
+        self.dest = Rect {
+            x: x as i32,
+            y: y as i32,
+            w: w as i32,
+            h: h as i32,
+        };
+    }
+
+    /// Where a virtual placement shows `img` in its cells: centered, as large
+    /// as fits.
+    pub fn letterbox(&self, img: &Image, cw: i32, ch: i32) -> Rect {
+        let (bw, bh) = (self.cols as i64 * cw as i64, self.rows as i64 * ch as i64);
+        let (iw, ih) = (img.width as i64, img.height as i64);
+        let (w, h) = if iw * bh > ih * bw {
+            (bw, (bw * ih / iw).max(1))
+        } else {
+            ((bh * iw / ih).max(1), bh)
+        };
+        Rect {
+            x: ((bw - w) / 2) as i32,
+            y: ((bh - h) / 2) as i32,
+            w: w as i32,
+            h: h as i32,
+        }
+    }
 }
 
 /// Placements with `z` below this are drawn under non-default cell backgrounds.
@@ -93,6 +195,9 @@ struct Cmd {
     y: u32,
     w: u32,
     h: u32,
+    cell_x: u32, // 'X=' 'Y=': pixel offset within the first cell
+    cell_y: u32,
+    sampling: u32, // 'k='
     no_move: bool, // 'C=1'
 }
 
@@ -124,14 +229,17 @@ impl Default for Cmd {
             y: 0,
             w: 0,
             h: 0,
+            cell_x: 0,
+            cell_y: 0,
+            sampling: 0,
             no_move: false,
         }
     }
 }
 
 impl Cmd {
-    fn src(&self) -> SrcRect {
-        SrcRect {
+    fn src(&self) -> Rect {
+        Rect {
             x: self.x as i32,
             y: self.y as i32,
             w: self.w as i32,
@@ -149,12 +257,13 @@ pub struct Store {
     images: HashMap<u32, Image>,
     total_bytes: usize,
     tick: u64,
-    // ponytail: linear scans; index by handle if placement counts grow large
+    // ponytail: linear scans, every scroll included; sort by row if placement counts grow large
     placements: Vec<Placement>,
+    /// What is displayed changed; the consumer clears it.
+    pub dirty: bool,
     chunk: Option<Chunk>, // in-progress chunked (m=1) transmission
     // Internally-allocated image ids (sixel, anonymous), walking down from u32::MAX
     next_internal_id: u32,
-    next_handle: u32,
     next_seq: u64,
     last_image_id: u32, // most recently stored image, for a=p without i=/I=
 }
@@ -166,9 +275,9 @@ impl Default for Store {
             total_bytes: 0,
             tick: 0,
             placements: Vec::new(),
+            dirty: false,
             chunk: None,
             next_internal_id: u32::MAX,
-            next_handle: 1,
             next_seq: 0,
             last_image_id: 0,
         }
@@ -177,7 +286,7 @@ impl Default for Store {
 
 // Resolves src against an image: clamps the origin into the image and
 // defaults a missing width/height to the rest of the image.
-fn normalize_src(img: &Image, mut r: SrcRect) -> SrcRect {
+fn normalize_src(img: &Image, mut r: Rect) -> Rect {
     r.x = r.x.clamp(0, img.width - 1);
     r.y = r.y.clamp(0, img.height - 1);
     if r.w <= 0 || r.w > img.width - r.x {
@@ -195,15 +304,15 @@ impl Store {
         self.images.clear();
         self.placements.clear();
         self.total_bytes = 0;
+        self.dirty = true;
     }
 
     pub fn total_bytes(&self) -> usize {
         self.total_bytes
     }
 
-    #[cfg(test)]
-    pub(crate) fn placements_len(&self) -> usize {
-        self.placements.len()
+    pub fn placements(&self) -> &[Placement] {
+        &self.placements
     }
 
     /// Marks the image most recently used.
@@ -233,17 +342,11 @@ impl Store {
             .find(|p| !p.non_virtual && p.image_id == image_id)
     }
 
-    /// The non-virtual placement an anchor cell's handle refers to.
-    pub fn placement_get_nonvirtual(&self, handle: u32) -> Option<&Placement> {
-        self.placements
-            .iter()
-            .find(|p| p.non_virtual && p.handle == handle)
-    }
-
     fn remove(&mut self, id: u32) {
         if let Some(img) = self.images.remove(&id) {
             self.total_bytes -= img.pixels.len();
             self.placements.retain(|p| p.image_id != id);
+            self.dirty = true;
         }
     }
 
@@ -305,70 +408,113 @@ impl Store {
         id
     }
 
-    // Creates or redefines the virtual placement for (image, placement_id).
-    fn placement_insert(
-        &mut self,
-        image_id: u32,
-        placement_id: u32,
-        cols: i32,
-        rows: i32,
-        src: SrcRect,
-        z: i32,
-    ) {
-        let Some(img) = self.images.get(&image_id) else {
-            return;
-        };
-        let src = normalize_src(img, src);
-        match self
-            .placements
-            .iter_mut()
-            .find(|p| !p.non_virtual && p.image_id == image_id && p.placement_id == placement_id)
-        {
-            Some(p) => {
-                p.cols = cols;
-                p.rows = rows;
-                p.src = src;
-                p.z = z;
+    // Adds a placement, replacing the one with the same ids. Those without a
+    // `p=` key never replace each other, except virtual ones.
+    fn place(&mut self, new: Placement) {
+        self.placements.retain(|p| {
+            (p.image_id, p.placement_id) != (new.image_id, new.placement_id)
+                || (new.placement_id == 0 && (p.non_virtual || new.non_virtual))
+        });
+        self.placements.push(new);
+        self.dirty = true;
+    }
+
+    // Drops the placements `keep` returns false for, and images that thereby
+    // lose their last one if `free_images`, or if no command can place them again.
+    fn retain(&mut self, free_images: bool, keep: impl Fn(&mut Placement) -> bool) {
+        let mut dropped = Vec::new();
+        self.placements.retain_mut(|p| {
+            let keep = keep(p);
+            if !keep {
+                dropped.push(p.image_id);
             }
-            None => self.placements.push(Placement {
-                image_id,
-                placement_id,
-                handle: 0,
-                cols,
-                rows,
-                src,
-                non_virtual: false,
-                z,
-            }),
+            keep
+        });
+        self.dirty |= !dropped.is_empty();
+        for id in dropped {
+            let anonymous = self.images.get(&id).is_some_and(|i| i.anonymous);
+            if (free_images || anonymous) && !self.image_has_placements(id) {
+                self.remove(id);
+            }
         }
     }
 
-    fn placement_insert_nonvirtual(
-        &mut self,
-        image_id: u32,
-        placement_id: u32,
-        cols: i32,
-        rows: i32,
-        src: SrcRect,
-        z: i32,
-    ) -> u32 {
-        let handle = self.next_handle;
-        self.next_handle = if handle.wrapping_add(1) != 0 {
-            handle + 1
-        } else {
-            1
+    pub(super) fn delete(&mut self, free_images: bool, hit: impl Fn(&Placement) -> bool) {
+        self.retain(free_images, |p| !hit(p));
+    }
+
+    /// Moves the placements of a screen by `n` rows, down if positive. With
+    /// `margins`, only those entirely between them move, and are clipped to
+    /// them. `oldest` is the first live row the screen still has.
+    pub(super) fn scroll(&mut self, alt: bool, margins: Option<(i32, i32)>, n: i32, oldest: i32) {
+        let moves = |p: &Placement| {
+            p.is_on(alt)
+                && match margins {
+                    Some((top, bottom)) => p.row >= top && p.bottom() <= bottom + 1,
+                    None => n < 0 || p.bottom() > 0, // scrolling down leaves the history alone
+                }
         };
-        self.placements.push(Placement {
-            image_id,
-            placement_id,
-            handle,
-            cols,
-            rows,
-            src,
-            non_virtual: true,
-            z,
+        self.dirty |= self.placements.iter().any(moves);
+        self.retain(false, |p| {
+            if !moves(p) {
+                return true;
+            }
+            p.row += n;
+            if let Some((top, bottom)) = margins {
+                p.clip_to(top, bottom);
+                return p.row < p.bottom();
+            }
+            p.bottom() > oldest
         });
-        handle
+    }
+
+    pub(super) fn rescale(&mut self, cell: (i32, i32)) {
+        for p in self.placements.iter_mut().filter(|p| p.non_virtual) {
+            p.fit(cell);
+            self.dirty = true;
+        }
+    }
+
+    /// The top left cells of a screen's placements, for `Grid::resize()`.
+    pub(super) fn positions(&self, alt: bool) -> Vec<GridPoint> {
+        self.placements
+            .iter()
+            .filter(|p| p.is_on(alt))
+            .map(|p| GridPoint {
+                row: p.row,
+                col: p.col + p.moved_left,
+            })
+            .collect()
+    }
+
+    /// Takes over the result of `positions()` after `grid` was resized. An
+    /// image that fit the old width and has no text next to it is moved left as
+    /// far as needed to still fit, until the screen is wide enough again.
+    pub(super) fn set_positions(
+        &mut self,
+        alt: bool,
+        points: &[GridPoint],
+        old_cols: i32,
+        grid: &Grid,
+    ) {
+        let on_screen = self.placements.iter_mut().filter(|p| p.is_on(alt));
+        for (p, pt) in on_screen.zip(points) {
+            let was_moved = p.moved_left > 0;
+            let was_whole = was_moved || p.col + p.cols <= old_cols;
+            (p.row, p.col, p.moved_left) = (pt.row, pt.col, 0);
+            let excess = p.col + p.cols - grid.cols;
+            // The alternate screen is cut off instead of wrapped, so nothing moves
+            if !alt && excess > 0 && was_whole && (was_moved || grid.is_blank(p.row..p.bottom())) {
+                p.moved_left = excess.min(p.col);
+                p.col -= p.moved_left;
+            }
+            self.dirty = true;
+        }
+        if !alt {
+            self.delete(false, |p| {
+                p.is_on(false) && p.bottom() <= -grid.scrollback_used
+            });
+        }
     }
 
     fn image_has_placements(&self, image_id: u32) -> bool {
@@ -449,6 +595,9 @@ fn parse_control(data: &[u8], c: &mut Cmd) {
             b'y' => c.y = n,
             b'w' => c.w = n,
             b'h' => c.h = n,
+            b'X' => c.cell_x = n,
+            b'Y' => c.cell_y = n,
+            b'k' => c.sampling = if n <= 2 { n } else { 0 },
             b'C' => c.no_move = n == 1,
             b'q' => c.quiet = n,
             b'm' => c.more = n,
@@ -757,185 +906,75 @@ impl Term {
 
     // ---- placements ----
 
-    // Blanks the anchor cell carrying `handle` in both screens (scrollback and
-    // resize overflow included); the renderer notices the anchor is gone.
-    fn blank_cells_for_handle(&mut self, handle: u32) {
-        let f = |c: &mut Cell| {
-            let hit = c.attrs & attr::IMAGE != 0 && c.ul == handle;
-            if hit {
-                *c = Cell::BLANK;
+    // The placement a command asks for, at the cursor.
+    fn placement_for(&self, image_id: u32, c: &Cmd) -> Option<Placement> {
+        let img = self.graphics.find(image_id)?;
+        let virt = c.virtual_placement;
+        let cell = (self.cell_width, self.cell_height);
+        let size = |n: u32| n.min(MAX_CELLS as u32) as i32;
+        // Placeholders always show the whole image, from the corner of a cell
+        let offset = |n: u32, cell: i32| {
+            if virt {
+                0
+            } else {
+                n.min(cell as u32 - 1) as i32
             }
-            hit
         };
-        self.normal.for_each_cell_mut(f);
-        self.alt.for_each_cell_mut(f);
+        let mut p = Placement {
+            image_id,
+            placement_id: c.placement_id,
+            non_virtual: !virt,
+            alt: self.modes.alt_screen,
+            row: self.cursor.row,
+            col: self.cursor.col,
+            cols: 0,
+            rows: 0,
+            clip: (0, 0),
+            src: normalize_src(img, if virt { Rect::default() } else { c.src() }),
+            dest: Rect::default(),
+            sampling: c.sampling as u8,
+            z: c.z,
+            moved_left: 0,
+            placed: Placed {
+                cols: size(c.cols),
+                rows: size(c.rows),
+                x: offset(c.cell_x, cell.0),
+                y: offset(c.cell_y, cell.1),
+                cell,
+            },
+        };
+        p.fit(cell);
+        Some(p)
     }
 
-    // The cells a placement covers. Without c= and r= they follow the source
-    // rectangle's pixel size; with only one, the other keeps its aspect ratio.
-    // Clamped to [1, 255]: each_anchor() looks back only that far, and a
-    // larger placement has no real use case.
-    fn resolve_placement_size(&self, src: SrcRect, cols: u32, rows: u32) -> (i32, i32) {
-        let (cw, ch) = (self.cell_width as u64, self.cell_height as u64);
-        let (w, h) = (src.w.max(1) as u64, src.h.max(1) as u64);
-        let (c, r) = (cols.min(255) as u64, rows.min(255) as u64);
-        let (c, r) = match (c, r) {
-            (0, 0) => (w.div_ceil(cw), h.div_ceil(ch)),
-            (0, r) => ((r * ch * w).div_ceil(h * cw), r),
-            (c, 0) => (c, (c * cw * h).div_ceil(w * ch)),
-            both => both,
-        };
-        (c.clamp(1, 255) as i32, r.clamp(1, 255) as i32)
-    }
-
-    /// Creates the non-virtual placement, writes its anchor cell at the cursor,
-    /// and advances the cursor as printed text would: through the newline and
-    /// scroll path, landing one column past the placement's right edge on its
-    /// last row. An existing nonzero `placement_id` for the image is replaced.
-    /// `move_cursor == false` (C=1) restores the cursor to where it started.
-    pub(crate) fn place_nonvirtual(
-        &mut self,
-        image_id: u32,
-        placement_id: u32,
-        cols: i32,
-        rows: i32,
-        src: SrcRect,
-        z: i32,
-        move_cursor: bool,
-    ) {
-        let Some(img) = self.graphics.find(image_id) else {
+    // Creates the placement. Unless it is virtual or C=1 is given, the cursor
+    // moves as printed text would move it: to the last row, scrolling as
+    // needed, and one column past the right edge.
+    fn place(&mut self, image_id: u32, c: &Cmd) {
+        let Some(mut p) = self.placement_for(image_id, c) else {
             return;
         };
-        let src = normalize_src(img, src);
-
-        if placement_id != 0 {
-            if let Some(i) = self.graphics.placements.iter().position(|p| {
-                p.non_virtual && p.image_id == image_id && p.placement_id == placement_id
-            }) {
-                let old = self.graphics.placements.remove(i);
-                self.blank_cells_for_handle(old.handle);
-            }
-        }
-        let handle =
-            self.graphics
-                .placement_insert_nonvirtual(image_id, placement_id, cols, rows, src, z);
-
-        let start_col = self.cursor.col;
-        let row = self.cursor.row;
-        self.grid().cells(row)[start_col as usize] = Cell {
-            ul: handle,
-            attrs: attr::IMAGE,
-            ..Cell::BLANK
-        };
-        for r in 0..rows {
-            let cur = self.cursor.row;
-            self.selection_on_rows(cur, cur);
-            self.grid().row(cur).dirty = true;
-            if r < rows - 1 {
+        if p.non_virtual && !c.no_move {
+            let (top, bottom) = (self.scroll_top, self.scroll_bottom);
+            let in_margins = (top..=bottom).contains(&p.row);
+            for _ in 1..p.rows {
+                p.row -= (in_margins && self.cursor.row == bottom) as i32;
                 self.index();
             }
+            if in_margins && self.has_margins() && p.row < top {
+                p.clip_to(top, bottom);
+            }
+            self.cursor.col = (p.col + p.cols).min(self.cols - 1);
+            self.cursor.wrap_pending = false;
+            self.cursor_dirty = true;
         }
-
-        if move_cursor {
-            self.cursor.col = (start_col + cols).min(self.cols - 1);
-        } else {
-            // The last row is where scrolling (if any) left the cursor, so
-            // counting back rows - 1 lands on the placement's first row.
-            self.cursor.row = (self.cursor.row - (rows - 1)).max(0);
-            self.cursor.col = start_col;
-        }
-        self.cursor.wrap_pending = false;
-        self.cursor_dirty = true;
+        self.graphics.place(p);
     }
 
-    /// Calls `f` for every non-virtual placement on the active screen whose
-    /// area reaches live rows `[row_lo, row_hi]` (negative rows are
-    /// scrollback), with its anchor's live row and column. Anchors are
-    /// scanned from 254 rows above `row_lo`: a placement is at most 255 rows.
-    pub fn each_anchor(
-        &mut self,
-        row_lo: i32,
-        row_hi: i32,
-        mut f: impl FnMut(&Placement, i32, i32),
-    ) {
-        let (cols, rows) = (self.cols, self.rows);
-        let grid = if self.modes.alt_screen {
-            &mut self.alt
-        } else {
-            &mut self.normal
-        };
-        let from = (row_lo - 254).max(-grid.scrollback_used);
-        let to = row_hi.min(rows - 1);
-        for r in from..=to {
-            let cells = grid.cells(r);
-            for col in 0..cols {
-                let c = &cells[col as usize];
-                if c.attrs & attr::IMAGE == 0 {
-                    continue;
-                }
-                if let Some(p) = self.graphics.placement_get_nonvirtual(c.ul) {
-                    if r + p.rows - 1 >= row_lo {
-                        f(p, r, col);
-                    }
-                }
-            }
-        }
-    }
-
-    // Deletes every placement `hit` selects, blanking the grid cells of
-    // non-virtual ones. With free_images, an image that loses its last
-    // placement is freed too (the uppercase d= variants).
-    fn delete_placements(&mut self, free_images: bool, hit: impl Fn(&Placement) -> bool) {
-        let mut handles = Vec::new();
-        let mut ids = Vec::new();
-        self.graphics.placements.retain(|p| {
-            if !hit(p) {
-                return true;
-            }
-            if p.non_virtual {
-                handles.push(p.handle);
-            }
-            if free_images {
-                ids.push(p.image_id);
-            }
-            false
-        });
-        for h in handles {
-            self.blank_cells_for_handle(h);
-        }
-        for id in ids {
-            if !self.graphics.image_has_placements(id) {
-                self.graphics.remove(id);
-            }
-        }
-    }
-
-    // Handles of the non-virtual placements overlapping the screen rectangle
-    // (inclusive, 0-based).
-    fn placements_at(&mut self, cols: (i32, i32), rows: (i32, i32)) -> Vec<u32> {
-        let (col_lo, col_hi) = (cols.0.max(0), cols.1.min(self.cols - 1));
-        let (row_lo, row_hi) = (rows.0.max(0), rows.1.min(self.rows - 1));
-        let mut hits = Vec::new();
-        self.each_anchor(row_lo, row_hi, |p, _, col| {
-            if col <= col_hi && col + p.cols - 1 >= col_lo {
-                hits.push(p.handle);
-            }
-        });
-        hits
-    }
-
-    // Handles that still have an anchor cell on either screen or its scrollback.
-    fn anchored_handles(&mut self) -> HashSet<u32> {
-        let mut handles = HashSet::new();
-        let mut f = |c: &mut Cell| {
-            if c.attrs & attr::IMAGE != 0 {
-                handles.insert(c.ul);
-            }
-            false
-        };
-        self.normal.for_each_cell_mut(&mut f);
-        self.alt.for_each_cell_mut(&mut f);
-        handles
+    /// Shows an RGBA image decoded from something else than a kitty command (sixel).
+    pub(super) fn show_image(&mut self, rgba: Vec<u8>, width: i32, height: i32) {
+        let id = self.graphics.store_insert(rgba, width, height);
+        self.place(id, &Cmd::default());
     }
 
     // ---- commands ----
@@ -945,69 +984,61 @@ impl Term {
     fn handle_delete(&mut self, c: &Cmd) {
         let d = if c.del != 0 { c.del } else { b'a' };
         let upper = d.is_ascii_uppercase();
-        let all_cols = (0, self.cols - 1);
-        let all_rows = (0, self.rows - 1);
-        let cx = c.x.clamp(1, i32::MAX as u32) as i32 - 1;
-        let cy = c.y.clamp(1, i32::MAX as u32) as i32 - 1;
-        let (cx, cy) = ((cx, cx), (cy, cy));
-        let at = match d.to_ascii_lowercase() {
-            b'a' => {
-                // Placements whose anchor was overwritten aren't displayed
-                // anywhere, and no other delete would find them
-                let visible = self.placements_at(all_cols, all_rows);
-                let anchored = self.anchored_handles();
-                return self.delete_placements(upper, |p| {
-                    p.non_virtual && (visible.contains(&p.handle) || !anchored.contains(&p.handle))
-                });
-            }
+        let alt = self.modes.alt_screen;
+        let x = c.x.clamp(1, i32::MAX as u32) as i32 - 1;
+        let y = c.y.clamp(1, i32::MAX as u32) as i32 - 1;
+        let cur = self.cursor;
+        let rows = self.rows;
+        let g = &mut self.graphics;
+        match d.to_ascii_lowercase() {
+            b'a' => g.delete(upper, |p| p.is_on(alt) && p.bottom() > 0),
             k @ (b'i' | b'n') => {
                 let img = if k == b'i' {
-                    self.graphics.images.contains_key(&c.id).then_some(c.id)
+                    g.images.contains_key(&c.id).then_some(c.id)
                 } else if c.have_number {
-                    self.graphics.find_image_by_number(c.number)
+                    g.find_image_by_number(c.number)
                 } else {
                     None
                 };
                 let Some(id) = img else { return };
                 let pid = c.placement_id;
-                self.delete_placements(upper, |p| {
+                g.delete(upper, |p| {
                     p.image_id == id && (pid == 0 || p.placement_id == pid)
                 });
                 if upper && pid == 0 {
-                    self.graphics.remove(id);
+                    g.remove(id);
                 }
-                return;
             }
             b'r' => {
-                let ids: HashSet<u32> = self
-                    .graphics
+                let ids: HashSet<u32> = g
                     .images
                     .values()
                     .filter(|i| !i.anonymous && (c.x..=c.y).contains(&i.id))
                     .map(|i| i.id)
                     .collect();
-                self.delete_placements(false, |p| ids.contains(&p.image_id));
+                g.delete(false, |p| ids.contains(&p.image_id));
                 if upper {
                     for id in ids {
-                        self.graphics.remove(id);
+                        g.remove(id);
                     }
                 }
-                return;
             }
-            b'z' => return self.delete_placements(upper, |p| p.non_virtual && p.z == c.z),
-            b'c' => {
-                let (row, col) = (self.cursor.row, self.cursor.col);
-                self.placements_at((col, col), (row, row))
-            }
-            b'p' | b'q' => self.placements_at(cx, cy),
-            b'x' => self.placements_at(cx, all_rows),
-            b'y' => self.placements_at(all_cols, cy),
-            _ => return self.gfx_err(c, "EINVAL", "unsupported delete target"),
-        };
-        let any_z = !matches!(d, b'q' | b'Q');
-        self.delete_placements(upper, |p| {
-            p.non_virtual && at.contains(&p.handle) && (any_z || p.z == c.z)
-        });
+            b'z' => g.delete(upper, |p| p.is_on(alt) && p.z == c.z),
+            b'c' => g.delete(upper, |p| {
+                p.is_on(alt) && p.covers_row(cur.row) && p.covers_col(cur.col)
+            }),
+            b'p' => g.delete(upper, |p| {
+                p.is_on(alt) && p.covers_row(y) && p.covers_col(x)
+            }),
+            b'q' => g.delete(upper, |p| {
+                p.is_on(alt) && p.covers_row(y) && p.covers_col(x) && p.z == c.z
+            }),
+            b'x' => g.delete(upper, |p| {
+                p.is_on(alt) && p.covers_col(x) && p.row < rows && p.bottom() > 0
+            }),
+            b'y' => g.delete(upper, |p| p.is_on(alt) && p.covers_row(y)),
+            _ => self.gfx_err(c, "EINVAL", "unsupported delete target"),
+        }
     }
 
     // a=p: creates a placement referencing an already-transmitted image,
@@ -1020,22 +1051,7 @@ impl Term {
         if c.id == 0 && c.have_number {
             rc.id = image_id;
         }
-        let src = normalize_src(self.graphics.find(image_id).unwrap(), c.src());
-        let (cols, rows) = self.resolve_placement_size(src, c.cols, c.rows);
-        if c.virtual_placement {
-            self.graphics
-                .placement_insert(image_id, c.placement_id, cols, rows, c.src(), c.z);
-        } else {
-            self.place_nonvirtual(
-                image_id,
-                c.placement_id,
-                cols,
-                rows,
-                c.src(),
-                c.z,
-                !c.no_move,
-            );
-        }
+        self.place(image_id, c);
         self.gfx_ok(&rc);
     }
 
@@ -1114,20 +1130,9 @@ impl Term {
             anonymous: c.id == 0 && !c.have_number,
         });
 
+        // A plain a=t transmit must not touch the screen or cursor
         if c.virtual_placement || c.action == b'T' {
-            // Without c=/r= the placement is sized from the image and the cell
-            // size, virtual ones too (yazi sends a=T,U=1 with neither).
-            let src = normalize_src(self.graphics.find(id).unwrap(), c.src());
-            let (cols, rows) = self.resolve_placement_size(src, c.cols, c.rows);
-            if c.virtual_placement {
-                // a=T with U=1 creates the virtual placement inline
-                self.graphics
-                    .placement_insert(id, c.placement_id, cols, rows, c.src(), c.z);
-            } else {
-                // a=T without U=1 displays it at the cursor right away; a plain
-                // a=t transmit must not touch the grid or cursor.
-                self.place_nonvirtual(id, c.placement_id, cols, rows, c.src(), c.z, !c.no_move);
-            }
+            self.place(id, c);
         }
 
         let mut rc = c.clone();
@@ -1170,6 +1175,9 @@ impl Term {
                 ('h', c.h),
                 ('c', c.cols),
                 ('r', c.rows),
+                ('X', c.cell_x),
+                ('Y', c.cell_y),
+                ('k', c.sampling),
                 ('C', c.no_move as u32),
                 ('U', c.virtual_placement as u32),
             ] {
@@ -1193,7 +1201,6 @@ impl Term {
     fn gfx_dispatch(&mut self, c: &Cmd, payload: &[u8]) {
         match c.action {
             b'd' => self.handle_delete(c),
-            b'p' => self.handle_placement(c),
             b'q' | b't' | b'T' | 0 => self.handle_transmit(c, payload),
             _ => self.gfx_err(c, "EINVAL", "unsupported action"),
         }
@@ -1221,6 +1228,10 @@ impl Term {
 
         if c.action == b'd' {
             self.graphics.chunk = None; // any delete aborts an upload
+        }
+
+        if c.action == b'p' {
+            return self.handle_placement(&c); // allowed between the chunks of an upload
         }
 
         if let Some(ch) = &mut self.graphics.chunk {

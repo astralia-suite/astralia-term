@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 /// Colors: tag in the top byte, value in the low 24 bits. An all-zero color
 /// is the default fg/bg, so a zeroed cell is a blank default cell.
 pub mod color {
@@ -28,12 +30,8 @@ pub mod attr {
     pub const INVISIBLE: u16 = 1 << 8;
     pub const STRIKE: u16 = 1 << 9;
     pub const OVERLINE: u16 = 1 << 10;
-    /// Cell is the top-left anchor of a non-virtual graphics placement: `ul` is
-    /// a placement handle (not an underline color), `cp` is 0; the image is
-    /// drawn over the cells below and right of it.
-    pub const IMAGE: u16 = 1 << 11;
     /// Cell is inside an OSC 8 hyperlink: `tile_row`/`tile_col` hold the link
-    /// handle (high/low byte); never set together with `IMAGE`.
+    /// handle (high/low byte).
     pub const LINK: u16 = 1 << 12;
 }
 
@@ -62,7 +60,7 @@ pub struct Cell {
     pub cp: u32,
     pub fg: u32,
     pub bg: u32,
-    pub ul: u32, // underline color (SGR 58/59); kitty graphics placement handle
+    pub ul: u32, // underline color (SGR 58/59)
     pub attrs: u16,
     pub tile_row: u8, // LINK: hyperlink handle
     pub tile_col: u8,
@@ -80,9 +78,9 @@ impl Cell {
         tile_col: 0,
     };
 
-    /// Handle of the link a cell carries, 0 for none (image cells reuse the bytes).
+    /// Handle of the link a cell carries, 0 for none.
     pub fn link(&self) -> u16 {
-        if self.attrs & attr::LINK == 0 || self.attrs & attr::IMAGE != 0 {
+        if self.attrs & attr::LINK == 0 {
             return 0;
         }
         (self.tile_row as u16) << 8 | self.tile_col as u16
@@ -150,6 +148,10 @@ impl Row {
                 .rposition(|c| *c != Cell::BLANK)
                 .map_or(0, |i| i + 1)
         })
+    }
+
+    fn has_text(&self, cols: usize) -> bool {
+        self.overflow.is_some() || self.used(cols) > 0
     }
 
     // Cells plus overflow length, or the used length without overflow
@@ -228,22 +230,12 @@ impl Grid {
         self.row(r).cells()
     }
 
-    /// Every ring line, scrollback and unused lines included, cells then overflow.
-    pub fn for_each_cell_mut(&mut self, mut f: impl FnMut(&mut Cell) -> bool) {
-        for row in &mut self.lines {
-            let Some(cells) = row.cells.as_deref_mut() else {
-                continue;
-            };
-            let ov = row
-                .overflow
-                .as_deref_mut()
-                .map_or(&mut [][..], |o| &mut o[..]);
-            for c in cells.iter_mut().chain(ov.iter_mut()) {
-                if f(c) {
-                    row.dirty = true;
-                }
-            }
-        }
+    /// True if live rows `rows` hold no text, other than spaces.
+    pub fn is_blank(&self, rows: Range<i32>) -> bool {
+        (rows.start.max(-self.scrollback_used)..rows.end.min(self.rows)).all(|r| {
+            let cells = self.row_ref(r).cells.as_deref().unwrap_or(&[]);
+            cells.iter().all(|c| c.cp == 0 || c.cp == ' ' as u32)
+        })
     }
 
     pub fn mark_all_dirty(&mut self) {
@@ -314,22 +306,36 @@ impl Grid {
     /// any other row is clipped into its overflow instead, so cursor-drawn
     /// layouts never tear. Without reflow, rows are truncated and history is
     /// dropped. `points[0]` (the cursor) stays on screen; every point is moved
-    /// along with its text.
-    pub fn resize(&mut self, cols: i32, rows: i32, reflow: bool, points: &mut [GridPoint]) {
+    /// along with its text. So are `images`, the top left cells of images, but
+    /// these may lie outside the grid, before and after.
+    pub fn resize(
+        &mut self,
+        cols: i32,
+        rows: i32,
+        reflow: bool,
+        points: &mut [GridPoint],
+        images: &mut [GridPoint],
+    ) {
         let n = points.len().min(MAX_POINTS);
         let points = &mut points[..n];
         // both paths rebuild the grid; keyboard mode isn't screen content
         let kitty_kbd = self.kitty_kbd;
         if reflow {
-            self.resize_reflow(cols, rows, points);
+            self.resize_reflow(cols, rows, points, images);
         } else {
-            self.resize_truncate(cols, rows, points);
+            self.resize_truncate(cols, rows, points, images);
         }
         self.kitty_kbd = kitty_kbd;
         self.mark_all_dirty();
     }
 
-    fn resize_truncate(&mut self, cols: i32, rows: i32, points: &mut [GridPoint]) {
+    fn resize_truncate(
+        &mut self,
+        cols: i32,
+        rows: i32,
+        points: &mut [GridPoint],
+        images: &mut [GridPoint],
+    ) {
         // Keep the cursor line on screen: drop lines from the top if needed
         let skip = match points.first() {
             Some(p) if p.row >= rows => p.row - rows + 1,
@@ -360,13 +366,19 @@ impl Grid {
         }
 
         *self = ng;
-        for p in points.iter_mut() {
+        for p in points.iter_mut().chain(images) {
             p.row -= skip;
         }
         clamp_points(points, cols, rows);
     }
 
-    fn resize_reflow(&mut self, cols: i32, rows: i32, points: &mut [GridPoint]) {
+    fn resize_reflow(
+        &mut self,
+        cols: i32,
+        rows: i32,
+        points: &mut [GridPoint],
+        images: &mut [GridPoint],
+    ) {
         let old_cols = self.cols as usize;
         let ucols = cols as usize;
         let mut out: Vec<Row> = Vec::new();
@@ -380,8 +392,24 @@ impl Grid {
         let mut out_pt = [GridPoint::default(); MAX_POINTS];
         let mut found = [false; MAX_POINTS];
 
+        // Images below all text keep their distance from the last row of it
+        let first = -self.scrollback_used;
+        let last_text = (first..self.rows)
+            .rev()
+            .find(|&r| self.row_ref(r).has_text(old_cols))
+            .unwrap_or(first - 1);
+        let mut out_img: Vec<GridPoint> = images
+            .iter()
+            .map(|im| GridPoint {
+                row: im.row - first,
+                col: im.col,
+            })
+            .collect();
+        // image, cell of the line it follows, columns right of that cell
+        let mut follow: Vec<(usize, usize, i32)> = Vec::new();
+
         // Walk logical lines: runs of rows joined by the wrapped flag
-        let mut r = -self.scrollback_used;
+        let mut r = first;
         while r < self.rows {
             let mut e = r;
             while e < self.rows - 1 && self.row_ref(e).wrapped {
@@ -403,6 +431,11 @@ impl Grid {
                         found[p] = true;
                     }
                 }
+                for (im, o) in images.iter().zip(&mut out_img) {
+                    if im.row == r {
+                        o.row = di as i32;
+                    }
+                }
                 r = e + 1;
                 continue;
             }
@@ -419,6 +452,20 @@ impl Grid {
             }
 
             let mut di = new_row(&mut out);
+            follow.clear();
+            for (n, im) in images.iter().enumerate() {
+                if im.row < r || im.row > e {
+                    continue;
+                }
+                out_img[n].row = di as i32;
+                // Right of the text it follows the last cell of the text
+                let text_end = if im.row == e { last_len } else { old_cols } as i32;
+                let past = (im.col - text_end + 1).max(0);
+                let cell = (im.row - r) * old_cols as i32 + im.col - past;
+                if cell >= 0 {
+                    follow.push((n, cell as usize, past));
+                }
+            }
             let mut col = 0usize;
             for i in 0..len {
                 let k = (r + (i / old_cols) as i32).min(e);
@@ -465,6 +512,14 @@ impl Grid {
                         found[p] = true;
                     }
                 }
+                for &(n, cell, past) in &follow {
+                    if (i..i + w).contains(&cell) {
+                        out_img[n] = GridPoint {
+                            row: di as i32,
+                            col: (col + cell - i) as i32 + past,
+                        };
+                    }
+                }
                 col += w;
             }
             for p in 0..points.len() {
@@ -482,8 +537,16 @@ impl Grid {
         // Drop trailing blank rows below the content and the tracked points
         let mut keep = out
             .iter()
-            .rposition(|row| row.used(ucols) > 0 || row.overflow.is_some())
+            .rposition(|row| row.has_text(ucols))
             .map_or(0, |i| i as i32 + 1);
+        for (im, o) in images.iter().zip(&mut out_img) {
+            if im.row > last_text {
+                *o = GridPoint {
+                    row: keep - 1 + im.row - last_text,
+                    col: im.col,
+                };
+            }
+        }
         for p in 0..points.len() {
             if found[p] {
                 keep = keep.max(out_pt[p].row + 1);
@@ -509,6 +572,12 @@ impl Grid {
         ng.scrollback_used = top - start;
 
         *self = ng;
+        for (im, o) in images.iter_mut().zip(out_img) {
+            *im = GridPoint {
+                row: o.row - top,
+                ..o
+            };
+        }
         for p in 0..points.len() {
             if found[p] {
                 points[p] = GridPoint {

@@ -231,24 +231,6 @@ fn resize_clip() {
     t.resize(10, 3);
     assert_eq!(row_text(&mut t, 0), "ab        ");
     assert_eq!(row_text(&mut t, 1), "12345678  ");
-
-    // A wrapped run holding an image anchor re-wraps and rejoins; the anchor rides along
-    let mut t = term(6, 3);
-    t.feed(b"abcdefgh");
-    t.grid().cells(0)[2] = Cell {
-        ul: 1,
-        attrs: attr::IMAGE,
-        ..Cell::BLANK
-    };
-    t.resize(4, 3);
-    assert_eq!(row_text(&mut t, 0), "ab d");
-    assert_eq!(row_text(&mut t, 1), "efgh");
-    assert!(cell(&mut t, 0, 2).attrs & attr::IMAGE != 0);
-    t.resize(6, 3);
-    assert_eq!(row_text(&mut t, 0), "ab def");
-    assert_eq!(row_text(&mut t, 1), "gh    ");
-    let c = cell(&mut t, 0, 2);
-    assert!(c.attrs & attr::IMAGE != 0 && c.ul == 1);
 }
 
 #[test]
@@ -569,7 +551,8 @@ fn fastfetch_kitty_regression() {
         "../../testdata/fastfetch-kitty-regression.raw"
     ));
     assert!(t.replies.is_empty());
-    assert!(cell(&mut t, 0, 0).attrs & attr::IMAGE != 0);
+    let p = t.graphics.placements()[0];
+    assert!(p.is_on(false) && (p.row, p.col) == (0, 0));
 }
 
 // ---- OSC (test_osc.c) ----
@@ -868,13 +851,27 @@ mod gfx {
         out
     }
 
-    fn is_image(t: &mut Term, r: i32, c: usize) -> bool {
-        cell(t, r, c).attrs & attr::IMAGE != 0
+    // The newest placement on the active screen whose top left cell is (r, c)
+    fn nonvirtual_at(t: &Term, r: i32, c: i32) -> Option<graphics::Placement> {
+        let alt = t.modes.alt_screen;
+        let mut all = t.graphics.placements().iter().rev().copied();
+        all.find(|p| p.is_on(alt) && (p.row, p.col) == (r, c))
     }
 
-    fn nonvirtual_at(t: &mut Term, r: i32, c: usize) -> Option<graphics::Placement> {
-        let h = cell(t, r, c).ul;
-        t.graphics.placement_get_nonvirtual(h).cloned()
+    fn is_image(t: &Term, r: i32, c: i32) -> bool {
+        nonvirtual_at(t, r, c).is_some()
+    }
+
+    fn placed(t: &Term) -> graphics::Placement {
+        *t.graphics.placements().last().unwrap()
+    }
+
+    // Transmits image `id`, w x h px of 0, and places it with `keys` at (row, col).
+    fn put(t: &mut Term, id: u32, (w, h): (usize, usize), (row, col): (i32, i32), keys: &str) {
+        t.cursor.row = row;
+        t.cursor.col = col;
+        let ctrl = format!("a=T,f=8,s={w},v={h},i={id},{keys}");
+        assert!(send_apc(t, &ctrl, &vec![0; w * h]).contains("OK"));
     }
 
     // A path unique to this process, so parallel test runs don't collide
@@ -943,7 +940,7 @@ mod gfx {
         // Lowercase deletes placements only; the image data stays.
         assert_eq!(send_apc(&mut t, "a=d,d=i,i=11", b""), "");
         assert!(has(&mut t, 11));
-        assert!(!is_image(&mut t, 0, 0));
+        assert!(!is_image(&t, 0, 0));
 
         assert_eq!(send_apc(&mut t, "a=d,d=I,i=11", b""), "");
         assert!(!has(&mut t, 11) && has(&mut t, 12));
@@ -1109,20 +1106,20 @@ mod gfx {
         t.set_cell_size(10, 10);
         let px = [0; 16];
         send_apc(&mut t, "f=32,s=2,v=2,i=1,a=T,c=2,r=2,z=-1073741825", &px); // rows 0-1
-        assert_eq!(nonvirtual_at(&mut t, 0, 0).unwrap().z, -1073741825);
+        assert_eq!(nonvirtual_at(&t, 0, 0).unwrap().z, -1073741825);
         t.cursor.row = 0;
         t.cursor.col = 0;
         send_apc(&mut t, "a=p,i=1,p=2,c=2,r=2,z=5", b""); // same cells, z=5
-        assert_eq!(nonvirtual_at(&mut t, 0, 0).unwrap().z, 5);
+        assert_eq!(nonvirtual_at(&t, 0, 0).unwrap().z, 5);
         t.cursor.row = 3;
         t.cursor.col = 0;
         send_apc(&mut t, "f=32,s=2,v=2,i=2,a=T,c=2,r=2,z=-1", &px); // rows 3-4
-        let count = |t: &Term| t.graphics.placements_len();
+        let count = |t: &Term| t.graphics.placements().len();
 
         // d=q: only the z=5 placement over cell (1, 1)
         send_apc(&mut t, "a=d,d=q,x=1,y=1,z=5", b"");
         assert_eq!(count(&t), 2);
-        assert!(!is_image(&mut t, 0, 0)); // the z=5 anchor sat on top of the other one's
+        assert_eq!(nonvirtual_at(&t, 0, 0).unwrap().z, -1073741825);
 
         // d=z: the z=-1 layer only; lowercase keeps the data
         send_apc(&mut t, "a=d,d=z,z=-1", b"");
@@ -1176,7 +1173,7 @@ mod gfx {
         assert!(t.graphics.placement_get(70, 0).is_some());
     }
 
-    // a=p without U=1: one IMAGE anchor cell, cursor advanced as printed text would.
+    // a=p without U=1: drawn at the cursor, which advances as printed text would.
     #[test]
     fn nonvirtual_placement() {
         let mut t = term(10, 5);
@@ -1186,17 +1183,8 @@ mod gfx {
         t.cursor.col = 2;
         assert_eq!(send_apc(&mut t, "a=p,i=90,c=3,r=2,p=5", b""), ok_p(90, 5));
 
-        // The anchor carries a store-wide handle, not the client's p= key.
-        let p = nonvirtual_at(&mut t, 1, 2).unwrap();
+        let p = nonvirtual_at(&t, 1, 2).unwrap();
         assert!(p.image_id == 90 && p.placement_id == 5 && p.cols == 3 && p.rows == 2);
-        assert!(is_image(&mut t, 1, 2));
-        for r in 1..3 {
-            for c in 2..5 {
-                if r != 1 || c != 2 {
-                    assert!(!is_image(&mut t, r, c));
-                }
-            }
-        }
         assert_eq!(cursor(&t), (2, 5)); // start row + rows - 1, start col + cols
     }
 
@@ -1209,7 +1197,7 @@ mod gfx {
             ok(91)
         );
         assert_eq!(send_apc(&mut t, "a=p,i=91,p=6", b""), ok_p(91, 6));
-        let p = nonvirtual_at(&mut t, 0, 0).unwrap();
+        let p = nonvirtual_at(&t, 0, 0).unwrap();
         assert!(p.cols == 3 && p.rows == 3);
     }
 
@@ -1223,29 +1211,12 @@ mod gfx {
             send_apc(&mut t, "f=32,s=2,v=2,i=92,a=T,c=2,r=2,p=7", &px),
             ok_p(92, 7)
         );
-        assert!(is_image(&mut t, 0, 0));
-        assert!(nonvirtual_at(&mut t, 0, 0).is_some());
+        assert!(is_image(&t, 0, 0));
         assert_eq!(cursor(&t), (1, 2));
 
         send_apc(&mut t, "f=32,s=2,v=2,i=93,c=2,r=2,p=8", &px); // a omitted: plain transmit
-        assert!(!is_image(&mut t, 2, 0));
+        assert!(!is_image(&t, 2, 0));
         assert!(has(&mut t, 93));
-    }
-
-    #[test]
-    fn delete_erases_nonvirtual_cells() {
-        let mut t = term(10, 5);
-        t.set_cell_size(10, 10);
-        send_apc(&mut t, "f=32,s=2,v=2,i=94,a=T,c=3,r=2,p=11", &[0; 16]);
-        assert!(is_image(&mut t, 0, 0));
-        let handle = cell(&mut t, 0, 0).ul;
-        send_apc(&mut t, "a=d,d=i,i=94", b"");
-        for r in 0..2 {
-            for c in 0..3 {
-                assert!(!is_image(&mut t, r, c));
-            }
-        }
-        assert!(t.graphics.placement_get_nonvirtual(handle).is_none());
     }
 
     #[test]
@@ -1267,15 +1238,13 @@ mod gfx {
         t.set_cell_size(10, 10);
         let px = [0; 16];
         assert_eq!(send_apc(&mut t, "f=32,s=2,v=2,a=T,c=2,r=2,p=7", &px), "");
-        assert!(is_image(&mut t, 0, 0));
-        let first = cell(&mut t, 0, 0).ul;
+        assert!(is_image(&t, 0, 0));
         assert_eq!(cursor(&t), (1, 2));
 
         // A second anonymous transmit is its own image with its own placement.
         assert_eq!(send_apc(&mut t, "f=32,s=2,v=2,a=T,c=2,r=2,p=8", &px), "");
-        assert!(is_image(&mut t, 1, 2));
-        assert_ne!(cell(&mut t, 1, 2).ul, first);
-        assert!(t.graphics.placement_get_nonvirtual(first).is_some());
+        let id = |r, c| nonvirtual_at(&t, r, c).unwrap().image_id;
+        assert_ne!(id(0, 0), id(1, 2));
     }
 
     // a=p with no i= key places the image transmitted last, silently.
@@ -1285,7 +1254,7 @@ mod gfx {
         t.set_cell_size(10, 10);
         assert_eq!(send_apc(&mut t, "f=32,s=2,v=2", &[0; 16]), "");
         assert_eq!(send_apc(&mut t, "a=p,c=2,r=2,p=9", b""), "");
-        assert!(is_image(&mut t, 0, 0));
+        assert!(is_image(&t, 0, 0));
     }
 
     // Placement IDs are only unique per image: two images may both use p=1.
@@ -1296,20 +1265,16 @@ mod gfx {
         let px = [0; 16];
         send_apc(&mut t, "f=32,s=2,v=2,i=1,a=T,c=1,r=1,p=1", &px);
         send_apc(&mut t, "f=32,s=2,v=2,i=2,a=T,c=1,r=1,p=1", &px);
-        let h1 = cell(&mut t, 0, 0).ul;
-        let h2 = cell(&mut t, 0, 1).ul; // the cursor moved one column right
-        assert_ne!(h1, h2);
-        assert_eq!(t.graphics.placement_get_nonvirtual(h1).unwrap().image_id, 1);
-        assert_eq!(t.graphics.placement_get_nonvirtual(h2).unwrap().image_id, 2);
+        assert_eq!(nonvirtual_at(&t, 0, 0).unwrap().image_id, 1);
+        assert_eq!(nonvirtual_at(&t, 0, 1).unwrap().image_id, 2);
 
-        // Re-placing (image 1, p=1) replaces the old placement and blanks its anchor.
+        // Re-placing (image 1, p=1) replaces the old placement.
         t.cursor.row = 3;
         t.cursor.col = 0;
         send_apc(&mut t, "a=p,i=1,p=1,c=1,r=1", b"");
-        assert!(!is_image(&mut t, 0, 0));
-        assert!(t.graphics.placement_get_nonvirtual(h1).is_none());
-        assert!(is_image(&mut t, 0, 1)); // image 2 untouched
-        assert!(is_image(&mut t, 3, 0));
+        assert!(!is_image(&t, 0, 0));
+        assert!(is_image(&t, 0, 1)); // image 2 untouched
+        assert!(is_image(&t, 3, 0));
     }
 
     fn parse_id_num(reply: &str) -> (u32, u32) {
@@ -1337,7 +1302,7 @@ mod gfx {
 
         let (placed, _) = parse_id_num(&send_apc(&mut t, "a=p,I=7,c=1,r=1", b""));
         assert_eq!(placed, id2);
-        assert_eq!(nonvirtual_at(&mut t, 0, 0).unwrap().image_id, id2);
+        assert_eq!(nonvirtual_at(&t, 0, 0).unwrap().image_id, id2);
 
         send_apc(&mut t, "a=d,d=N,I=7", b"");
         assert!(!has(&mut t, id2));
@@ -1356,10 +1321,10 @@ mod gfx {
             "f=32,s=40,v=30,i=1,a=T,x=5,y=6,w=20,h=10",
             &[0; 40 * 30 * 4],
         );
-        let p = nonvirtual_at(&mut t, 0, 0).unwrap();
+        let p = nonvirtual_at(&t, 0, 0).unwrap();
         assert_eq!(
             p.src,
-            graphics::SrcRect {
+            graphics::Rect {
                 x: 5,
                 y: 6,
                 w: 20,
@@ -1368,18 +1333,13 @@ mod gfx {
         );
         assert!(p.cols == 2 && p.rows == 1);
 
-        // An oversized rectangle is clamped to the image; a=p on a virtual one too.
-        send_apc(&mut t, "a=p,i=1,U=1,c=2,r=2,p=3,x=30,y=20,w=99,h=99", b"");
-        let v = t.graphics.placement_get(1, 3).unwrap();
-        assert_eq!(
-            v.src,
-            graphics::SrcRect {
-                x: 30,
-                y: 20,
-                w: 10,
-                h: 10
-            }
-        );
+        // An oversized rectangle is clamped to the image; a virtual placement
+        // always shows all of it.
+        send_apc(&mut t, "a=p,i=1,p=3,x=30,y=20,w=99,h=99", b"");
+        let rect = |x, y, w, h| graphics::Rect { x, y, w, h };
+        assert_eq!(placed(&t).src, rect(30, 20, 10, 10));
+        send_apc(&mut t, "a=p,i=1,U=1,p=3,x=30,y=20,w=99,h=99", b"");
+        assert_eq!(placed(&t).src, rect(0, 0, 40, 30));
     }
 
     #[test]
@@ -1389,17 +1349,15 @@ mod gfx {
         t.cursor.row = 1;
         t.cursor.col = 3;
         send_apc(&mut t, "f=32,s=2,v=2,i=1,a=T,c=2,r=2,C=1", &[0; 16]);
-        assert!(is_image(&mut t, 1, 3));
+        assert!(is_image(&t, 1, 3));
         assert_eq!(cursor(&t), (1, 3));
 
-        // Near the bottom the placement scrolls the screen; the cursor still
-        // ends on the placement's first row.
+        // Nothing scrolls at the bottom either, the image is just cut off.
         t.cursor.row = 4;
         t.cursor.col = 0;
         send_apc(&mut t, "a=p,i=1,c=2,r=2,C=1", b"");
-        assert_eq!(cursor(&t), (3, 0));
-        assert!(is_image(&mut t, 3, 0)); // the anchor scrolled up with it
-        assert!(!is_image(&mut t, 4, 0));
+        assert_eq!(cursor(&t), (4, 0));
+        assert!(is_image(&t, 4, 0) && is_image(&t, 1, 3));
     }
 
     #[test]
@@ -1414,13 +1372,13 @@ mod gfx {
 
         // d=p: the placement covering column 2, row 2 (1-based), off its anchor.
         send_apc(&mut t, "a=d,d=p,x=2,y=2", b"");
-        assert!(!is_image(&mut t, 0, 0));
-        assert!(is_image(&mut t, 3, 5));
+        assert!(!is_image(&t, 0, 0));
+        assert!(is_image(&t, 3, 5));
         assert!(has(&mut t, 1)); // lowercase keeps the data
 
         // d=X: column 7 crosses image 2 right of its anchor; uppercase frees its data.
         send_apc(&mut t, "a=d,d=X,x=7", b"");
-        assert!(!is_image(&mut t, 3, 5));
+        assert!(!is_image(&t, 3, 5));
         assert!(!has(&mut t, 2));
 
         // d=c: the cell under the cursor.
@@ -1430,23 +1388,229 @@ mod gfx {
         t.cursor.row = 1;
         t.cursor.col = 1;
         send_apc(&mut t, "a=d,d=C", b"");
-        assert!(!is_image(&mut t, 0, 0));
+        assert!(!is_image(&t, 0, 0));
         assert!(!has(&mut t, 3));
     }
 
-    // An anchor above the queried rows is reported while its image reaches them.
     #[test]
-    fn each_anchor() {
-        let mut t = term(10, 6);
+    fn text_and_erasing_leave_images_alone() {
+        let mut t = term(10, 5);
         t.set_cell_size(10, 10);
-        t.cursor.col = 1;
-        send_apc(&mut t, "f=32,s=2,v=2,i=1,a=T,c=2,r=3", &[0; 16]); // rows 0-2, cols 1-2
-        let mut hits = Vec::new();
-        t.each_anchor(2, 2, |_, r, c| hits.push((r, c)));
-        assert_eq!(hits, [(0, 1)]);
-        hits.clear();
-        t.each_anchor(3, 5, |_, r, c| hits.push((r, c)));
-        assert!(hits.is_empty());
+        put(&mut t, 1, (30, 20), (1, 2), "p=1");
+        t.feed(b"\x1b[H\x1b[J\x1b[2;1H0123456789\x1b[2K\x1b[3X\x1b[2P\x1b[2@\x1b[L\x1b[M\x1b#8");
+        assert!(is_image(&t, 1, 2));
+        t.feed(b"\x1b[3J");
+        assert!(is_image(&t, 1, 2));
+
+        // ESC[2J clears what is on the screen, not what is above it
+        t.feed(b"\x1b[5;1H\n\n\n");
+        put(&mut t, 2, (10, 10), (0, 0), "p=1");
+        t.feed(b"\x1b[2J");
+        assert!(is_image(&t, -2, 2) && !has(&mut t, 2));
+        t.feed(b"\x1b[3J");
+        assert!(t.graphics.placements().is_empty() && !has(&mut t, 1));
+    }
+
+    #[test]
+    fn each_screen_has_its_own_images() {
+        let mut t = term(10, 5);
+        put(&mut t, 1, (1, 1), (1, 1), "z=3");
+        t.feed(b"\x1b[?1049h");
+        put(&mut t, 2, (1, 1), (1, 1), "z=3");
+        send_apc(&mut t, "a=d,d=z,z=3", b"");
+        assert_eq!(placed(&t).image_id, 1);
+        put(&mut t, 2, (1, 1), (4, 1), "z=3");
+        t.feed(b"\n\x1b[2J");
+        assert_eq!(placed(&t).image_id, 1);
+        put(&mut t, 2, (1, 1), (1, 1), "z=3");
+        t.feed(b"\x1b[?1049l");
+        assert_eq!(t.graphics.placements().len(), 1);
+        assert!(is_image(&t, 1, 1));
+    }
+
+    #[test]
+    fn images_scroll_with_the_text() {
+        let mut t = term(10, 4);
+        t.set_cell_size(10, 10);
+        put(&mut t, 1, (10, 30), (3, 0), ""); // pushes two lines up
+        assert_eq!((placed(&t).row, cursor(&t)), (1, (3, 1)));
+        t.feed(b"\n\n\x1b[H\x1bM");
+        assert_eq!(placed(&t).row, 0);
+
+        // dropped once the last row leaves the scrollback
+        t.feed(b"\x1b[4;1H");
+        for _ in 0..SCROLLBACK_DEFAULT + 2 {
+            t.feed(b"\n");
+        }
+        assert_eq!(placed(&t).row, -SCROLLBACK_DEFAULT - 2);
+        t.feed(b"\n");
+        assert!(t.graphics.placements().is_empty() && has(&mut t, 1));
+    }
+
+    // An image the client can't refer to is freed along with its last placement.
+    #[test]
+    fn anonymous_images_are_freed() {
+        let mut t = term(10, 2);
+        t.feed(b"\x1bPq#0;2;100;0;0~\x1b\\");
+        assert!(t.graphics.total_bytes() > 0);
+        t.feed(b"\x1b[2J");
+        assert_eq!(t.graphics.total_bytes(), 0);
+    }
+
+    #[test]
+    fn margins_move_and_clip_only_images_inside() {
+        let mut t = term(10, 8);
+        t.set_cell_size(10, 10);
+        put(&mut t, 1, (10, 30), (2, 0), "C=1"); // rows 2-4
+        put(&mut t, 2, (10, 30), (0, 5), "C=1"); // rows 0-2, crosses the top margin
+        t.feed(b"\x1b[2;6r\x1b[2S"); // rows 1-5
+        assert!(is_image(&t, 0, 5));
+        let p = nonvirtual_at(&t, 1, 0).unwrap();
+        assert_eq!((p.clip, p.bottom()), ((1, 0), 3));
+        // What was cut off doesn't come back
+        t.feed(b"\x1b[4T");
+        let p = nonvirtual_at(&t, 5, 0).unwrap();
+        assert_eq!((p.clip, p.bottom()), ((1, 1), 6));
+        t.feed(b"\x1b[T");
+        assert_eq!(t.graphics.placements().len(), 1);
+
+        // Placed at the bottom margin, the image scrolls what is inside
+        put(&mut t, 1, (10, 70), (5, 0), "");
+        let p = nonvirtual_at(&t, 1, 0).unwrap();
+        assert_eq!((p.clip, p.bottom()), ((2, 0), 6));
+    }
+
+    #[test]
+    fn pixel_size_and_offsets() {
+        let mut t = term(40, 20);
+        t.set_cell_size(10, 20);
+        send_apc(&mut t, "f=8,s=40,v=30,i=1", &[0; 1200]);
+        let rect = |x, y, w, h| graphics::Rect { x, y, w, h };
+        for (keys, size, dest) in [
+            ("", (4, 2), rect(0, 0, 40, 30)),
+            ("X=1,Y=11", (5, 3), rect(1, 11, 40, 30)),
+            ("X=99,Y=99", (5, 3), rect(9, 19, 40, 30)),
+            ("c=4,r=4", (4, 4), rect(0, 0, 40, 80)),
+            ("c=4,r=4,X=5,Y=6", (4, 4), rect(5, 6, 35, 74)),
+            ("c=8", (8, 3), rect(0, 0, 80, 60)),
+            ("r=3,Y=30", (6, 3), rect(0, 19, 55, 41)),
+        ] {
+            send_apc(&mut t, &format!("a=p,i=1,C=1,{keys}"), b"");
+            let p = placed(&t);
+            assert_eq!(((p.cols, p.rows), p.dest), (size, dest), "{keys}");
+        }
+        send_apc(&mut t, "a=p,i=1,c=4294967295,C=1", b"");
+        assert!(placed(&t).cols == 10_000 && placed(&t).rows <= 10_000);
+
+        assert_eq!(
+            send_apc(&mut t, "a=q,i=2,e=p,X=1,Y=2,k=2", b""),
+            "\x1b_Gi=2,e=p,X=1,Y=2,k=2;OK\x1b\\"
+        );
+        assert_eq!(
+            send_apc(&mut t, "a=q,i=2,e=p,k=3", b""),
+            "\x1b_Gi=2,e=p;OK\x1b\\"
+        );
+    }
+
+    #[test]
+    fn placeholder_images_are_letterboxed() {
+        let mut t = term(40, 20);
+        send_apc(&mut t, "f=8,s=40,v=10,i=1,a=T,U=1,c=4,r=4", &[0; 400]);
+        let p = placed(&t);
+        let img = t.graphics.find(1).unwrap();
+        let rect = |x, y, w, h| graphics::Rect { x, y, w, h };
+        assert_eq!(p.letterbox(img, 10, 20), rect(0, 35, 40, 10));
+        assert_eq!(p.letterbox(img, 40, 10), rect(0, 0, 160, 40));
+        assert_eq!(p.letterbox(img, 80, 10), rect(80, 0, 160, 40));
+    }
+
+    #[test]
+    fn cell_size_change_rescales() {
+        let mut t = term(40, 20);
+        t.set_cell_size(10, 20);
+        put(&mut t, 1, (45, 30), (0, 0), "C=1,X=5,Y=10");
+        put(&mut t, 2, (40, 40), (0, 10), "C=1,c=4");
+        let before: Vec<_> = t.graphics.placements().to_vec();
+        for size in [(7, 13), (21, 50), (3, 5)] {
+            t.set_cell_size(size.0, size.1);
+            for (p, old) in t.graphics.placements().iter().zip(&before) {
+                assert!(p.cols <= old.cols && p.rows <= old.rows + 1);
+            }
+        }
+        t.set_cell_size(20, 30);
+        let rect = |x, y, w, h| graphics::Rect { x, y, w, h };
+        // the smaller ratio, 1.5; the offsets follow their own axis
+        assert_eq!(t.graphics.placements()[0].dest, rect(10, 15, 67, 45));
+        assert_eq!(t.graphics.placements()[1].dest, rect(0, 0, 80, 80));
+        t.set_cell_size(10, 20);
+        assert_eq!(t.graphics.placements(), before);
+    }
+
+    #[test]
+    fn resize_moves_images_with_their_cell() {
+        let mut t = term(10, 6);
+        t.feed(b"0123456789abcdef\r\n\r\nend\r\n"); // rows 0-1 wrapped, 2 blank, 3
+        for (id, at) in [(1, (1, 2)), (2, (1, 8)), (3, (2, 4)), (4, (5, 3))] {
+            let cur = t.cursor;
+            put(&mut t, id, (1, 1), at, "C=1");
+            t.cursor = cur;
+        }
+        let at = |t: &Term| -> Vec<(i32, i32)> {
+            let all = t.graphics.placements().iter();
+            all.map(|p| (p.row, p.col)).collect()
+        };
+        t.resize(7, 6);
+        // rows 0-2 hold the wrapped line, which "ef" ends, and row 4 is "end"
+        assert_eq!(at(&t), [(1, 5), (2, 4), (3, 4), (6, 3)]);
+        t.resize(10, 6);
+        assert_eq!(at(&t), [(1, 2), (1, 8), (2, 4), (5, 3)]);
+        t.resize(20, 6);
+        // "c", two past "f", the blank row, and two rows below "end"
+        assert_eq!(at(&t), [(0, 12), (0, 18), (1, 4), (4, 3)]);
+        t.resize(7, 6); // now a single row, which is cut off instead of wrapped
+        assert_eq!(at(&t)[2..], [(1, 4), (4, 3)]);
+        assert_eq!(at(&t)[0].0, 0);
+    }
+
+    #[test]
+    fn narrow_screens_keep_images_in_view() {
+        let mut t = term(20, 6);
+        t.set_cell_size(1, 1);
+        put(&mut t, 1, (4, 2), (1, 8), "C=1"); // centred on blank rows
+        put(&mut t, 2, (4, 1), (3, 8), "C=1"); // next to text
+        put(&mut t, 3, (4, 1), (4, 18), "C=1"); // cut off already
+        t.feed(b"\x1b[4;1Hx\x1b[H");
+        let cols =
+            |t: &Term| -> Vec<i32> { t.graphics.placements().iter().map(|p| p.col).collect() };
+        t.resize(10, 6);
+        assert_eq!(cols(&t), [6, 8, 18]);
+        t.feed(b"\x1b[2;1Hy\x1b[H"); // stays in view with text next to it
+        t.resize(3, 6);
+        assert_eq!(cols(&t), [0, 8, 18]);
+        t.resize(20, 6);
+        assert_eq!(cols(&t), [8, 8, 18]);
+    }
+
+    #[test]
+    fn alternate_screen_resize_keeps_images() {
+        let mut t = term(20, 6);
+        t.feed(b"\x1b[?1049h");
+        put(&mut t, 1, (4, 1), (5, 15), "C=1");
+        t.cursor.row = 0;
+        t.resize(10, 3);
+        assert!(is_image(&t, 5, 15));
+        t.resize(20, 6);
+        assert!(is_image(&t, 5, 15));
+    }
+
+    #[test]
+    fn placing_between_chunks() {
+        let mut t = term(10, 5);
+        send_apc(&mut t, "f=32,s=1,v=1,i=1", &[0; 4]);
+        send_apc(&mut t, "f=32,s=1,v=1,i=2,m=1", &[1, 2, 3]);
+        assert_eq!(send_apc(&mut t, "a=p,i=1", b""), ok(1));
+        assert_eq!(send_apc(&mut t, "m=0", &[4]), ok(2));
+        assert_eq!(rgba(&mut t, 2).unwrap(), [1, 2, 3, 4]);
     }
 
     #[test]
@@ -1577,13 +1741,7 @@ mod gfx {
         send_apc(&mut t, "f=32,s=1,v=1,i=4,a=T,c=1,r=1", &px);
         send_apc(&mut t, "a=d,d=A", b"");
         assert!(has(&mut t, 1) && has(&mut t, 2) && has(&mut t, 3) && !has(&mut t, 4));
-        assert_eq!(t.graphics.placements_len(), 2);
-
-        // a placement whose anchor was overwritten is gone from the screen too
-        send_apc(&mut t, "f=32,s=1,v=1,i=5,a=T,c=1,r=1", &px);
-        t.feed(b"\x1b[2J");
-        send_apc(&mut t, "a=d,d=A", b"");
-        assert!(!has(&mut t, 5));
+        assert_eq!(t.graphics.placements().len(), 2);
     }
 
     #[test]
@@ -1617,12 +1775,12 @@ mod gfx {
         }
         send_apc(&mut t, "f=32,s=1,v=1,a=T,c=1,r=1", &[0; 4]); // anonymous
         send_apc(&mut t, "a=d,d=r,x=2,y=3", b"");
-        assert_eq!(t.graphics.placements_len(), 4);
+        assert_eq!(t.graphics.placements().len(), 4);
         assert!((1..=5).all(|id| has(&mut t, id)));
         send_apc(&mut t, "a=d,d=R,x=3,y=4294967295", b"");
         assert!(has(&mut t, 1) && has(&mut t, 2));
         assert!((3..=5).all(|id| !has(&mut t, id)));
-        assert_eq!(t.graphics.placements_len(), 2); // image 1 and the anonymous one
+        assert_eq!(t.graphics.placements().len(), 2); // image 1 and the anonymous one
         assert_eq!(
             send_apc(&mut t, "a=q,i=9,e=d,d=R,x=1,y=2", b""),
             "\x1b_Gi=9,e=d,d=R,x=1,y=2;OK\x1b\\"
@@ -1651,10 +1809,11 @@ mod gfx {
             ("r=5", (20, 5)),
             ("c=3", (3, 1)), // 30x15 px
             ("c=3,r=9", (3, 9)),
-            ("x=50,c=10", (10, 5)), // the 50x50 px crop, at 100x100 px
+            ("x=50,c=10", (10, 5)),     // the 50x50 px crop, at 100x100 px
+            ("x=50,c=20,U=1", (20, 5)), // placeholders show the whole image
         ] {
-            send_apc(&mut t, &format!("a=p,U=1,i=1,{keys}"), b"");
-            let p = t.graphics.placement_get(1, 0).unwrap();
+            send_apc(&mut t, &format!("a=p,i=1,C=1,{keys}"), b"");
+            let p = placed(&t);
             assert_eq!((p.cols, p.rows), size, "{keys}");
         }
     }
@@ -1892,6 +2051,25 @@ mod placeholder {
                 resolve(&mut run, &pc, c.fg, c.ul).map(|r| (r.0, r.1)),
                 Some((0, i as i32))
             );
+        }
+    }
+
+    // Rewrapped to a narrower screen, a run goes on in the next row.
+    #[test]
+    fn inheritance_survives_rewrapping() {
+        let mut t = term(10, 4);
+        t.feed(b"\x1b[38;5;42m");
+        feed_placeholder(&mut t, [0x30D, 0, 0]);
+        for _ in 1..8 {
+            feed_placeholder(&mut t, [0; 3]);
+        }
+        t.resize(3, 4);
+        for (row, want) in [(0, 0), (1, 3), (2, 6)] {
+            let mut run = kitty_placeholder::run_before(&t.composed, &t.normal, row);
+            let c = cell(&mut t, row, 0);
+            let pc = decode(&t.composed, c.cp);
+            let got = resolve(&mut run, &pc, c.fg, c.ul);
+            assert_eq!(got, Some((1, want, 0)), "row {row}");
         }
     }
 

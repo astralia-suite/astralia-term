@@ -1,6 +1,7 @@
 //! Kitty graphics Unicode placeholders: diacritic decoding and the
 //! left-neighbor inheritance rule for omitted diacritics.
 use super::composed::ComposedTable;
+use super::grid::Grid;
 use super::kitty_diacritics;
 
 /// Placeholder base codepoint (U+10EEEE).
@@ -97,4 +98,31 @@ pub fn resolve(run: &mut Run, pc: &PlaceholderCell, fg: u32, ul: u32) -> Option<
         msb,
     };
     Some((row, col, msb))
+}
+
+/// The state live row `row` starts with: a resize can wrap a run of placeholders,
+/// which goes on inheriting from the row above then.
+pub fn run_before(composed: &ComposedTable, grid: &Grid, row: i32) -> Run {
+    let cells = |r: i32| grid.row_ref(r).cells.as_deref().unwrap_or(&[]);
+    let continues = |r: i32| {
+        r > -grid.scrollback_used
+            && grid.row_ref(r - 1).wrapped
+            && cells(r - 1)
+                .last()
+                .is_some_and(|c| decode(composed, c.cp).is_placeholder)
+    };
+    let mut first = row;
+    while continues(first) {
+        first -= 1;
+    }
+    let mut run = Run::default();
+    for c in (first..row).flat_map(cells) {
+        let pc = decode(composed, c.cp);
+        if pc.is_placeholder {
+            resolve(&mut run, &pc, c.fg, c.ul);
+        } else {
+            run = Run::default();
+        }
+    }
+    run
 }

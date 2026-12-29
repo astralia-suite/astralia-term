@@ -375,6 +375,7 @@ impl Term {
     pub fn set_cell_size(&mut self, width: i32, height: i32) {
         self.cell_width = width;
         self.cell_height = height;
+        self.graphics.rescale((width, height));
     }
 
     /// Moves the view by `delta` lines (positive = back into history).
@@ -466,8 +467,16 @@ impl Term {
             sel_pts.push(self.selection.coords.end);
         }
 
-        self.normal.resize(cols, rows, true, &mut normal_pts);
-        self.alt.resize(cols, rows, false, &mut alt_pts);
+        let mut images = self.graphics.positions(false);
+        self.normal
+            .resize(cols, rows, true, &mut normal_pts, &mut images);
+        self.graphics
+            .set_positions(false, &images, self.cols, &self.normal);
+        let mut images = self.graphics.positions(true);
+        self.alt
+            .resize(cols, rows, false, &mut alt_pts, &mut images);
+        self.graphics
+            .set_positions(true, &images, self.cols, &self.alt);
 
         if sel_active {
             let sel_pts = if alt { &alt_pts } else { &normal_pts };
@@ -581,10 +590,26 @@ impl Term {
         self.set_cursor((self.cursor.row + n).min(limit), self.cursor.col);
     }
 
+    fn has_margins(&self) -> bool {
+        self.scroll_top != 0 || self.scroll_bottom != self.rows - 1
+    }
+
+    // Moves images along with the text of the margins, by `n` rows, down if positive.
+    fn scroll_images(&mut self, n: i32) {
+        let (top, bottom) = (self.scroll_top, self.scroll_bottom);
+        let height = bottom - top + 1;
+        let margins = self.has_margins().then_some((top, bottom));
+        let oldest = -self.grid_ref().scrollback_used;
+        let alt = self.modes.alt_screen;
+        self.graphics
+            .scroll(alt, margins, n.clamp(-height, height), oldest);
+    }
+
     // Scrolls the margins up; a scrolled-back view keeps showing the same text.
     fn scroll_region_up(&mut self, n: i32) {
         let (top, bottom, blank) = (self.scroll_top, self.scroll_bottom, self.blank());
         let pushed = self.grid().scroll_up(top, bottom, n, blank);
+        self.scroll_images(-n);
         if pushed == 0 {
             self.selection_on_rows(top, bottom);
         } else {
@@ -647,11 +672,17 @@ impl Term {
                 for r in 0..rows {
                     self.fill_row(r, 0, cols, blank);
                 }
+                let alt = self.modes.alt_screen;
+                self.graphics
+                    .delete(true, |p| p.is_on(alt) && p.bottom() > 0);
             }
             3 => {
                 let used = self.grid_ref().scrollback_used;
                 self.selection_on_rows(-used, -1);
                 self.grid().scrollback_used = 0;
+                let alt = self.modes.alt_screen;
+                self.graphics
+                    .delete(true, |p| p.is_on(alt) && p.bottom() <= 0);
                 self.scroll_view_reset();
             }
             _ => {}
@@ -737,6 +768,7 @@ impl Term {
         let (top, bottom, blank) = (self.scroll_top, self.scroll_bottom, self.blank());
         self.selection_on_rows(top, bottom);
         self.grid().scroll_down(top, bottom, n, blank);
+        self.scroll_images(n);
     }
 
     /// DECSTBM, 0-based
@@ -946,6 +978,9 @@ impl Term {
         }
         self.scroll_view_reset();
         self.selection_clear();
+        if clear {
+            self.graphics.delete(true, |p| p.is_on(true));
+        }
 
         let cols = self.cols as usize;
         if enable {
@@ -1061,11 +1096,7 @@ impl Term {
         if img.rgba.len() > graphics::QUOTA_BYTES {
             return;
         }
-        let (w, h) = (img.width, img.height);
-        let id = self.graphics.store_insert(img.rgba, w, h);
-        let cols = ((w + self.cell_width - 1) / self.cell_width).clamp(1, 255);
-        let rows = ((h + self.cell_height - 1) / self.cell_height).clamp(1, 255);
-        self.place_nonvirtual(id, 0, cols, rows, graphics::SrcRect::default(), 0, true);
+        self.show_image(img.rgba, img.width, img.height);
     }
 }
 

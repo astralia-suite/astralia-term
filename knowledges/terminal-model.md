@@ -26,4 +26,4 @@ Cells, the grid, scrollback, selection, escape sequence replies and links. Sourc
 ## Links
 
 - The open OSC 8 link lives in `Term::link`, never in `Pen`. `SGR 0` resets the whole pen and would silently close the link.
-- A link handle in `tile_row`/`tile_col` is valid only with `attr::LINK` and without `attr::IMAGE`. Image cells reuse those bytes, so read them through `Cell::link()`.
+- A link handle in `tile_row`/`tile_col` is valid only with `attr::LINK`, so read it through `Cell::link()`.

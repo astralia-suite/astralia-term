@@ -25,13 +25,21 @@ Kitty graphics commands, image placements and Unicode placeholders. Sources: `sr
 ## Deletes
 
 - Only `d=i`, `n` and `r` may remove virtual placements. The other targets work on what is on screen, and virtual ones are not.
-- `d=a` also drops non-virtual placements whose anchor cell was overwritten. Nothing displays them, but they would keep their image from being freed.
+- `ESC[2J`, `ESC[3J` and clearing the alternate screen also free images that lose their last placement, as in kitty. Images that were never placed stay.
+- An `Image::anonymous` image is freed with its last placement, whatever removed it. No command can place it again.
 - `d=r` skips `Image::anonymous` images. Their internal ids are unknown to the client but can fall inside its range.
 
 ## Placements
 
 - `yazi` sends `a=T,U=1,t=s` with no `c=` or `r=`. A sizeless virtual placement must default from image and cell size, or its preview is blank.
-- A non-virtual image lives in one `attr::IMAGE` anchor cell; erasing that cell removes the whole image. The anchor moves with text, whereas tile cells tore images on reflow.
-- `Renderer::frame()` redraws in full whenever the visible placement hash changes. Image pixels span rows the anchor's row doesn't dirty, so they would go stale.
+- A non-virtual placement stores its own screen, row and column. Text and erasing never touch it, except `ESC[2J`; `ESC[3J` drops the ones entirely in the scrollback. `IL`/`DL` don't move images either, as in kitty.
+- Every grid scroll that images follow must go through `Term::scroll_images`. Placement rows are live rows, so a missed call leaves images behind.
+- Margin clipping is kept as whole rows in `Placement::clip`, not by cutting `src`. Source pixels would round on every scroll.
+- `Placement::fit` always starts from the size keys and the cell size at creation. Rescaling the current size would add up rounding errors.
+- With `C=1` nothing scrolls, and an image past the last row is cut off. Otherwise `Term::place` scrolls first and adds the placement after, so its own scrolling can't move or clip it.
+- `Grid::resize` tracks images apart from the cursor points: they may lie outside the grid, and must neither lengthen a line nor keep blank rows. The alternate screen's images follow its text, which moves up if the cursor would end up below the new size.
+- A placeholder run wrapped by a resize goes on inheriting from the row above (`kitty_placeholder::run_before`).
+- Placeholders show the whole image, letterboxed, and ignore `x`, `y`, `w`, `h`, `X` and `Y`.
+- `Store::dirty` forces a full redraw. Images cover rows that aren't dirty, so they would go stale. Set it on any change to what is displayed.
 - `draw_row` draws non-virtual images in three `z` passes. Below `Z_UNDER_BG` (`INT32_MIN / 2`), they go after a default-background prefill, and only non-default background runs are filled over them. From there to `-1`, they go after backgrounds and before glyphs. `0` and above go after glyphs. Placeholder (`U=1`) images are drawn as text and ignore `z`, as in kitty.
-- Frame images are sorted by `(z, image_id)`, and `z` is part of the placement hash. A `z` change at the same anchor must still force the full redraw.
+- Frame images are sorted by `(z, image_id)`.

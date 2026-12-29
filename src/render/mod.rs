@@ -5,7 +5,7 @@ pub mod ffi;
 pub mod font;
 
 use astralia::boxdraw::{self, Kind, Spec};
-use astralia::term::graphics::{Image, Placement, Z_UNDER_BG};
+use astralia::term::graphics::{Image, Placement, Rect, Z_UNDER_BG};
 use astralia::term::grid::{CELL_SPACER, Cell, attr, color};
 use astralia::term::{CursorStyle, Term, kitty_placeholder};
 use ffi::*;
@@ -48,7 +48,6 @@ pub struct Renderer {
     last_width: i32,
     last_height: i32,
     last_cursor_row: i32,
-    last_images_hash: u64, // visible non-virtual placements and their anchors
     force_full: bool,
 
     solid: *mut pixman_image_t,
@@ -56,8 +55,9 @@ pub struct Renderer {
     glyph_lut: [u8; 256],
     indexed: [u32; 256], // this frame's colors for f=8/f=16 image pixels
     mask_buf: Vec<u8>,
-    placeholder_buf: Vec<u32>,
-    frame_images: Vec<(Placement, i32, i32)>, // placement, anchor view row, col; sorted by (z, image id)
+    image_buf: Vec<u32>,
+    image_cols: Vec<(i32, i32, u32)>, // sample() of every column being drawn
+    frame_images: Vec<Placement>,     // the visible ones by (z, image id), `row` in view rows
     links: Vec<bool>,
     row_cells: Vec<Cell>,
 }
@@ -181,6 +181,34 @@ fn blend_half(a: u32, b: u32) -> u32 {
     ((a & 0xfefefe) >> 1) + ((b & 0xfefefe) >> 1)
 }
 
+/// The source pixels that displayed pixel `d` of `dest_len` blends, along one
+/// axis, and the weight of the second in 1/256. `src` is the start and length of
+/// the source rectangle, `size` that of the image, `mode` the `k=` key.
+fn sample(d: i32, src: (i32, i32), dest_len: i32, size: i32, mode: u8) -> (i32, i32, u32) {
+    let (start, len) = src;
+    // centre of the displayed pixel, in 1/256 source pixels
+    let pos = start as i64 * 256 + (2 * d as i64 + 1) * len as i64 * 128 / dest_len as i64;
+    let (lo, hi) = if mode == 0 {
+        (0, size - 1)
+    } else {
+        (start, start + len - 1)
+    };
+    let px = |i: i64| i.clamp(lo as i64, hi as i64) as i32;
+    if mode == 2 {
+        return (px(pos >> 8), px(pos >> 8), 0);
+    }
+    let pos = pos - 128;
+    (px(pos >> 8), px((pos >> 8) + 1), (pos & 255) as u32)
+}
+
+/// Blends two premultiplied pixels, `f`/256 of `b`.
+fn lerp(a: u32, b: u32, f: u32) -> u32 {
+    const M: u32 = 0xff00ff;
+    let rb = ((a & M) * (256 - f) + (b & M) * f) >> 8 & M;
+    let ag = ((a >> 8 & M) * (256 - f) + (b >> 8 & M) * f) & !M;
+    rb | ag
+}
+
 fn cell_style(c: &Cell) -> Style {
     match (c.attrs & attr::BOLD != 0, c.attrs & attr::ITALIC != 0) {
         (true, true) => Style::BoldItalic,
@@ -219,14 +247,14 @@ impl Renderer {
             last_width: 0,
             last_height: 0,
             last_cursor_row: -1,
-            last_images_hash: 0,
             force_full: true,
             solid: std::ptr::null_mut(),
             solid_rgb: 0,
             glyph_lut: glyph_lut(),
             indexed: [0; 256],
             mask_buf: Vec::new(),
-            placeholder_buf: Vec::new(),
+            image_buf: Vec::new(),
+            image_cols: Vec::new(),
             frame_images: Vec::new(),
             links: Vec::new(),
             row_cells: Vec::new(),
@@ -249,6 +277,7 @@ impl Renderer {
             || t.view_changed
             || t.colors_changed
             || t.selection_changed
+            || t.graphics.dirty
             || (0..t.rows).any(|i| t.grid_ref().row_ref(i).dirty)
     }
 
@@ -503,101 +532,92 @@ impl Renderer {
         }
     }
 
-    /// Blits the (row, col)-th cell-sized slice of `plc`'s source rectangle
-    /// at (x, y), nearest-neighbor sampled. `img.pixels` is straight alpha
-    /// (palette indices resolve through `self.indexed`) and pixman wants
-    /// premultiplied.
-    fn blit_image_tile(
+    /// Draws the part of `img` in `src`, scaled to `dest`, inside `window`; both
+    /// are on the target. `img.pixels` is straight alpha (palette indices resolve
+    /// through `self.indexed`) and pixman wants premultiplied.
+    fn blit_image(
         &mut self,
-        fonts: &Fonts,
         dst: *mut pixman_image_t,
         img: &Image,
-        plc: &Placement,
-        row: i32,
-        col: i32,
-        x: i32,
-        y: i32,
+        src: Rect,
+        dest: Rect,
+        window: Rect,
+        sampling: u8,
     ) {
-        let (cw, ch) = (fonts.cell_width, fonts.cell_height);
-        let s = plc.src;
-        let edge =
-            |base: i32, len: i32, i: i32, n: i32| base + (len as i64 * i as i64 / n as i64) as i32;
-        let (sx0, sx1) = (
-            edge(s.x, s.w, col, plc.cols),
-            edge(s.x, s.w, col + 1, plc.cols),
-        );
-        let (sy0, sy1) = (
-            edge(s.y, s.h, row, plc.rows),
-            edge(s.y, s.h, row + 1, plc.rows),
-        );
-        let (sw, sh) = (sx1 - sx0, sy1 - sy0);
-        if sw <= 0 || sh <= 0 {
+        let x0 = dest.x.max(window.x);
+        let x1 = (dest.x + dest.w).min(window.x + window.w);
+        let y0 = dest.y.max(window.y);
+        let y1 = (dest.y + dest.h).min(window.y + window.h);
+        if x0 >= x1 || y0 >= y1 {
             return;
         }
+        self.image_cols.clear();
+        self.image_cols.extend(
+            (x0..x1).map(|x| sample(x - dest.x, (src.x, src.w), dest.w, img.width, sampling)),
+        );
 
-        self.placeholder_buf.clear();
         let bpp = img.bpp as usize;
-        for dy in 0..ch {
-            let sy = (sy0 + dy * sh / ch) as usize;
-            for dx in 0..cw {
-                let sx = (sx0 + dx * sw / cw) as usize;
-                let i = (sy * img.width as usize + sx) * bpp;
-                let (rgb, a) = match img.pixels.get(i..i + bpp) {
-                    Some(&[r, g, b, a]) => {
-                        ((r as u32) << 16 | (g as u32) << 8 | b as u32, a as u32)
+        let indexed = &self.indexed;
+        let px = |x: i32, y: i32| {
+            let i = (y as usize * img.width as usize + x as usize) * bpp;
+            let (rgb, a) = match img.pixels.get(i..i + bpp) {
+                Some(&[r, g, b, a]) => ((r as u32) << 16 | (g as u32) << 8 | b as u32, a as u32),
+                Some(&[idx, a]) => (indexed[idx as usize], a as u32),
+                Some(&[idx]) => (indexed[idx as usize], 255),
+                _ => (0, 0),
+            };
+            let pm = |shift: u32| ((rgb >> shift) & 0xff) * a / 255;
+            a << 24 | pm(16) << 16 | pm(8) << 8 | pm(0)
+        };
+        self.image_buf.clear();
+        for y in y0..y1 {
+            let (ya, yb, fy) = sample(y - dest.y, (src.y, src.h), dest.h, img.height, sampling);
+            self.image_buf
+                .extend(self.image_cols.iter().map(|&(xa, xb, fx)| {
+                    let at = |y| match fx {
+                        0 => px(xa, y),
+                        _ => lerp(px(xa, y), px(xb, y), fx),
+                    };
+                    match fy {
+                        0 => at(ya),
+                        _ => lerp(at(ya), at(yb), fy),
                     }
-                    Some(&[idx, a]) => (self.indexed[idx as usize], a as u32),
-                    Some(&[idx]) => (self.indexed[idx as usize], 255),
-                    _ => (0, 0),
-                };
-                let pm = |shift: u32| ((rgb >> shift) & 0xff) * a / 255;
-                self.placeholder_buf
-                    .push(a << 24 | pm(16) << 16 | pm(8) << 8 | pm(0));
-            }
+                }));
         }
         composite_bits(
             PIXMAN_A8R8G8B8,
-            self.placeholder_buf.as_mut_ptr(),
-            cw,
-            ch,
-            cw * 4,
+            self.image_buf.as_mut_ptr(),
+            x1 - x0,
+            y1 - y0,
+            (x1 - x0) * 4,
             std::ptr::null_mut(),
             dst,
-            x,
-            y,
+            x0,
+            y0,
         );
     }
 
-    /// Collects the visible placements and returns a hash of them: when it
-    /// changes, an image appeared, vanished or moved, and rows it covers
-    /// that aren't dirty would keep stale pixels, so the frame is redrawn in
-    /// full.
-    fn collect_frame_images(&mut self, t: &mut Term) -> u64 {
-        self.frame_images.clear();
-        let off = t.view_offset;
-        let fi = &mut self.frame_images;
-        t.each_anchor(-off, t.rows - 1 - off, |p, row, col| {
-            fi.push((p.clone(), row + off, col))
+    /// Collects the visible placements.
+    fn collect_frame_images(&mut self, t: &Term) {
+        let visible = t.graphics.placements().iter().filter_map(|p| {
+            let row = p.row + t.view_offset;
+            let shown =
+                p.is_on(t.modes.alt_screen) && row < t.rows && p.bottom() + t.view_offset > 0;
+            let mut p = *p;
+            p.row = row;
+            shown.then_some(p)
         });
+        self.frame_images.clear();
+        self.frame_images.extend(visible);
         // Lower z first; the lower id first at equal z, as the spec says
-        fi.sort_by_key(|(p, _, _)| (p.z, p.image_id));
-
-        let mut h: u64 = 0xcbf29ce484222325; // FNV-1a
-        for (p, row, col) in &self.frame_images {
-            for v in [p.handle, *row as u32, *col as u32, p.z as u32] {
-                for b in v.to_le_bytes() {
-                    h = (h ^ b as u64).wrapping_mul(0x100000001b3);
-                }
-            }
-        }
-        h
+        self.frame_images.sort_by_key(|p| (p.z, p.image_id));
     }
 
     /// True if a placement with `z` in `zs` covers view row `row_idx`.
     fn row_has_images(&self, row_idx: i32, zs: RangeInclusive<i32>) -> bool {
         self.frame_images
             .iter()
-            .any(|(p, row, _)| zs.contains(&p.z) && (0..p.rows).contains(&(row_idx - row)))
+            .any(|p| zs.contains(&p.z) && (p.row..p.bottom()).contains(&row_idx))
     }
 
     /// Draws this frame's placement slices with `z` in `zs` on view row
@@ -610,28 +630,27 @@ impl Renderer {
         zs: RangeInclusive<i32>,
         dst: *mut pixman_image_t,
     ) {
-        let y = self.pad_y + row_idx * fonts.cell_height;
+        let (cw, ch) = (fonts.cell_width, fonts.cell_height);
+        let window = Rect {
+            x: self.pad_x,
+            y: self.pad_y + row_idx * ch,
+            w: t.cols * cw,
+            h: ch,
+        };
         let images = std::mem::take(&mut self.frame_images);
-        for (plc, row, col) in &images {
-            let tile_row = row_idx - row;
-            if tile_row < 0 || tile_row >= plc.rows || !zs.contains(&plc.z) {
+        for p in &images {
+            if !zs.contains(&p.z) || !(p.row..p.bottom()).contains(&row_idx) {
                 continue;
             }
-            let Some(img) = t.graphics.get(plc.image_id) else {
+            let Some(img) = t.graphics.get(p.image_id) else {
                 continue;
             };
-            for tc in 0..plc.cols.min(t.cols - col) {
-                self.blit_image_tile(
-                    fonts,
-                    dst,
-                    img,
-                    plc,
-                    tile_row,
-                    tc,
-                    self.pad_x + (col + tc) * fonts.cell_width,
-                    y,
-                );
-            }
+            let dest = Rect {
+                x: self.pad_x + p.col * cw + p.dest.x,
+                y: self.pad_y + (p.row - p.clip.0) * ch + p.dest.y,
+                ..p.dest
+            };
+            self.blit_image(dst, img, p.src, dest, window, p.sampling);
         }
         self.frame_images = images;
     }
@@ -658,7 +677,7 @@ impl Renderer {
         let Some(plc) = g
             .placement_get(image_id, placement_id)
             .or_else(|| g.placement_get_any(image_id))
-            .cloned()
+            .copied()
         else {
             return;
         };
@@ -668,7 +687,12 @@ impl Renderer {
         let Some(img) = t.graphics.get(image_id) else {
             return;
         };
-        self.blit_image_tile(fonts, dst, img, &plc, row, col, x, y);
+        let (cw, ch) = (fonts.cell_width, fonts.cell_height);
+        let mut dest = plc.letterbox(img, cw, ch);
+        dest.x += x - col * cw;
+        dest.y += y - row * ch;
+        let window = Rect { x, y, w: cw, h: ch };
+        self.blit_image(dst, img, plc.src, dest, window, plc.sampling);
     }
 
     fn draw_row(&mut self, fonts: &Fonts, t: &mut Term, row_idx: i32, dst: *mut pixman_image_t) {
@@ -771,7 +795,7 @@ impl Renderer {
         self.draw_images(fonts, t, row_idx, Z_UNDER_BG..=-1, dst);
 
         // Glyphs and decorations
-        let mut run = kitty_placeholder::Run::default();
+        let mut run = kitty_placeholder::run_before(&t.composed, t.grid_ref(), live_row);
         let wide = |col: i32| col + 1 < cols && cells[col as usize + 1].cp == CELL_SPACER;
         for col in 0..cols {
             let c = &cells[col as usize];
@@ -791,20 +815,16 @@ impl Renderer {
             let x = self.pad_x + col * cw;
             let w = if wide(col) { 2 * cw } else { cw };
 
-            if c.attrs & attr::IMAGE != 0 {
-                run = Default::default(); // an anchor: drawn by draw_images()
+            let pc = kitty_placeholder::decode(&t.composed, c.cp);
+            if pc.is_placeholder {
+                self.draw_placeholder(fonts, t, dst, &pc, &mut run, c, x, y);
             } else {
-                let pc = kitty_placeholder::decode(&t.composed, c.cp);
-                if pc.is_placeholder {
-                    self.draw_placeholder(fonts, t, dst, &pc, &mut run, c, x, y);
-                } else {
-                    run = Default::default();
-                    if c.attrs & attr::INVISIBLE == 0 {
-                        if let Some(spec) = boxdraw::lookup(c.cp) {
-                            self.draw_boxdraw(fonts, dst, &spec, fg, x, y);
-                        } else if c.cp > ' ' as u32 {
-                            self.draw_text(fonts, t, dst, c, fg, x, y);
-                        }
+                run = Default::default();
+                if c.attrs & attr::INVISIBLE == 0 {
+                    if let Some(spec) = boxdraw::lookup(c.cp) {
+                        self.draw_boxdraw(fonts, dst, &spec, fg, x, y);
+                    } else if c.cp > ' ' as u32 {
+                        self.draw_text(fonts, t, dst, c, fg, x, y);
                     }
                 }
             }
@@ -860,7 +880,7 @@ impl Renderer {
         /* The flash overlay is baked into the frame, and the next frame
          * copies this one, so both the flash and the frame after it redraw
          * everything. */
-        let images_hash = self.collect_frame_images(t);
+        self.collect_frame_images(t);
         self.indexed = t.indexed_colors();
         let full = self.force_full
             || tgt.prev.is_null()
@@ -871,7 +891,7 @@ impl Renderer {
             || t.selection_changed
             || self.bell_on
             || self.last_bell_on
-            || images_hash != self.last_images_hash;
+            || t.graphics.dirty; // images cover rows that aren't dirty
         if !full && tgt.prev != tgt.data.cast_const() {
             // SAFETY: the backend guarantees both hold stride * height bytes
             unsafe {
@@ -970,10 +990,10 @@ impl Renderer {
         t.view_changed = false;
         t.colors_changed = false;
         t.selection_changed = false;
+        t.graphics.dirty = false;
         self.last_cursor_row = t.cursor.row + t.view_offset;
         self.last_width = tgt.width;
         self.last_height = tgt.height;
-        self.last_images_hash = images_hash;
         self.force_full = false;
     }
 }
@@ -999,6 +1019,30 @@ mod tests {
             (0x8000, 0x4040, 0, 0x8000)
         );
         assert_eq!(blend_half(0xffffff, 0), 0x7f7f7f);
+    }
+
+    #[test]
+    fn sampling() {
+        // unscaled: every pixel is itself
+        for mode in 0..=2 {
+            for d in 0..5 {
+                assert_eq!(sample(d, (3, 5), 5, 20, mode).0, 3 + d);
+                assert_eq!(sample(d, (3, 5), 5, 20, mode).2, 0);
+            }
+        }
+        // pixels 2-3 of 8 shown 4x larger: k=0 blends in the neighbours outside,
+        // k=1 doesn't, k=2 never blends
+        assert_eq!(sample(0, (2, 2), 8, 8, 0), (1, 2, 160));
+        assert_eq!(sample(7, (2, 2), 8, 8, 0), (3, 4, 96));
+        assert_eq!(sample(0, (2, 2), 8, 8, 1), (2, 2, 160));
+        assert_eq!(sample(7, (2, 2), 8, 8, 1), (3, 3, 96));
+        assert_eq!(sample(3, (2, 2), 8, 8, 2), (2, 2, 0));
+        assert_eq!(sample(4, (2, 2), 8, 8, 2), (3, 3, 0));
+        // the image's own edges are clamped
+        assert_eq!(sample(0, (0, 2), 8, 2, 0), (0, 0, 160));
+
+        assert_eq!(lerp(0xffffffff, 0xffffffff, 77), 0xffffffff);
+        assert_eq!(lerp(0xff000000, 0xffff80fe, 128), 0xff7f407f);
     }
 
     /// Draws a frame into a plain pixman image: no fonts needed for a
@@ -1049,6 +1093,25 @@ mod tests {
                 h: 2 * fonts.cell_height
             }]
         );
+
+        // An image is drawn at its size in pixels, X/Y into the cell, and
+        // deleting it redraws what it covered
+        t.set_cell_size(fonts.cell_width, fonts.cell_height);
+        t.feed(b"\x1b[?25l\x1b[H\x1b_Ga=T,C=1,f=24,s=2,v=1,X=3,Y=2,i=1;/wAA/wAA\x1b\\");
+        let red = |px: &[u32]| -> Vec<i32> {
+            let hits = px.iter().enumerate();
+            hits.filter(|(_, p)| **p & 0xffffff == 0xff0000)
+                .map(|(i, _)| i as i32)
+                .collect()
+        };
+        assert!(r.needed(&t));
+        r.frame(&fonts, &mut t, &tgt, &mut damage);
+        assert_eq!(red(&px), [2 * w + 3, 2 * w + 4]);
+        t.feed(b"\x1b_Ga=d\x1b\\");
+        assert!(r.needed(&t));
+        r.frame(&fonts, &mut t, &tgt, &mut damage);
+        assert!(red(&px).is_empty() && !r.needed(&t));
+
         // SAFETY: our own image
         unsafe { pixman_image_unref(pix) };
         drop(fonts);

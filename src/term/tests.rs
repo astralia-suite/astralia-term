@@ -843,6 +843,10 @@ mod gfx {
         format!("\x1b_Gi={id};OK\x1b\\")
     }
 
+    fn ok_p(id: u32, placement: u32) -> String {
+        format!("\x1b_Gi={id},p={placement};OK\x1b\\")
+    }
+
     fn rgba(t: &mut Term, id: u32) -> Option<Vec<u8>> {
         t.graphics.get(id).map(|i| i.pixels.to_vec())
     }
@@ -937,17 +941,21 @@ mod gfx {
         assert!(has(&mut t, 11) && has(&mut t, 12));
 
         // Lowercase deletes placements only; the image data stays.
-        assert_eq!(send_apc(&mut t, "a=d,d=i,i=11", b""), ok(11));
+        assert_eq!(send_apc(&mut t, "a=d,d=i,i=11", b""), "");
         assert!(has(&mut t, 11));
         assert!(!is_image(&mut t, 0, 0));
 
-        assert_eq!(send_apc(&mut t, "a=d,d=I,i=11", b""), ok(11));
+        assert_eq!(send_apc(&mut t, "a=d,d=I,i=11", b""), "");
         assert!(!has(&mut t, 11) && has(&mut t, 12));
 
         send_apc(&mut t, "a=d,d=a", b"");
         assert!(has(&mut t, 12));
+        send_apc(&mut t, "a=d,d=A", b""); // it had no placement left to remove
+        assert!(has(&mut t, 12));
+        send_apc(&mut t, "a=p,i=12", b"");
         send_apc(&mut t, "a=d,d=A", b"");
         assert!(!has(&mut t, 12));
+        assert!(send_apc(&mut t, "a=d,d=k,i=12", b"").starts_with("\x1b_Gi=12;EINVAL"));
     }
 
     #[test]
@@ -1139,7 +1147,7 @@ mod gfx {
         // Combined a=T + U=1: transmit and place in one command.
         assert_eq!(
             send_apc(&mut t, "f=32,s=2,v=2,i=61,a=T,U=1,c=4,r=5,p=9", &px),
-            ok(61)
+            ok_p(61, 9)
         );
         let p2 = t.graphics.placement_get(61, 9).unwrap().clone();
         assert!(p2.cols == 4 && p2.rows == 5);
@@ -1158,7 +1166,7 @@ mod gfx {
         let cur = cursor(&t);
         assert_eq!(
             send_apc(&mut t, "f=32,s=25,v=41,i=72,a=T,U=1,p=4", &[0; 25 * 41 * 4]),
-            ok(72)
+            ok_p(72, 4)
         );
         let v = t.graphics.placement_get(72, 4).unwrap();
         assert!(v.cols == 3 && v.rows == 3);
@@ -1176,7 +1184,7 @@ mod gfx {
         assert_eq!(send_apc(&mut t, "f=32,s=4,v=4,i=90,a=T", &[0; 64]), ok(90));
         t.cursor.row = 1;
         t.cursor.col = 2;
-        assert_eq!(send_apc(&mut t, "a=p,i=90,c=3,r=2,p=5", b""), ok(90));
+        assert_eq!(send_apc(&mut t, "a=p,i=90,c=3,r=2,p=5", b""), ok_p(90, 5));
 
         // The anchor carries a store-wide handle, not the client's p= key.
         let p = nonvirtual_at(&mut t, 1, 2).unwrap();
@@ -1200,7 +1208,7 @@ mod gfx {
             send_apc(&mut t, "f=32,s=20,v=33,i=91,a=T", &[0; 20 * 33 * 4]),
             ok(91)
         );
-        assert_eq!(send_apc(&mut t, "a=p,i=91,p=6", b""), ok(91));
+        assert_eq!(send_apc(&mut t, "a=p,i=91,p=6", b""), ok_p(91, 6));
         let p = nonvirtual_at(&mut t, 0, 0).unwrap();
         assert!(p.cols == 3 && p.rows == 3);
     }
@@ -1213,7 +1221,7 @@ mod gfx {
         let px = [0; 16];
         assert_eq!(
             send_apc(&mut t, "f=32,s=2,v=2,i=92,a=T,c=2,r=2,p=7", &px),
-            ok(92)
+            ok_p(92, 7)
         );
         assert!(is_image(&mut t, 0, 0));
         assert!(nonvirtual_at(&mut t, 0, 0).is_some());
@@ -1470,6 +1478,185 @@ mod gfx {
             send_apc(&mut t, "f=32,s=1,v=1,i=3,t=f", b"/dev/zero").starts_with("\x1b_Gi=3;EBADF")
         );
         assert!(!has(&mut t, 3));
+    }
+
+    const FILE_ERROR: &str = "EBADF:cannot read image data\x1b\\";
+
+    #[test]
+    fn temp_file_must_really_be_one() {
+        let mut t = term(10, 5);
+        let mut refused = |path: &str| {
+            send_apc(&mut t, "f=32,s=1,v=1,i=1,t=t", path.as_bytes()).ends_with(FILE_ERROR)
+        };
+        let exists = |path: &str| std::fs::symlink_metadata(path).is_ok();
+
+        // no marker in the name
+        let plain = tmp("unmarked.rgba");
+        std::fs::write(&plain, [0; 4]).unwrap();
+        assert!(refused(&plain) && exists(&plain));
+        std::fs::remove_file(&plain).unwrap();
+
+        // outside the temp directories: directly, through "..", a file
+        // symlink and a directory symlink
+        let outside = std::env::current_dir().unwrap().join(format!(
+            "target/tty-graphics-protocol-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&outside).unwrap();
+        let file = outside.join("x");
+        std::fs::write(&file, [0; 4]).unwrap();
+        let file = file.to_str().unwrap();
+        let link = tmp("tty-graphics-protocol-link");
+        let dir_link = tmp("tty-graphics-protocol-dir");
+        std::os::unix::fs::symlink(file, &link).unwrap();
+        std::os::unix::fs::symlink(&outside, &dir_link).unwrap();
+        for path in [
+            file.to_string(),
+            format!("/tmp/..{file}"),
+            link.clone(),
+            format!("{dir_link}/x"),
+        ] {
+            assert!(refused(&path), "{path}");
+            assert!(exists(file) && exists(&link));
+        }
+        std::fs::remove_file(link).unwrap();
+        std::fs::remove_file(dir_link).unwrap();
+        std::fs::remove_dir_all(outside).unwrap();
+    }
+
+    #[test]
+    fn special_files_are_refused_without_blocking() {
+        let mut t = term(10, 5);
+        let name = format!("tty-graphics-protocol-fifo-{}", std::process::id());
+        let fifo = format!("/dev/shm/{name}");
+        let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+        assert!(made.unwrap().success());
+        for (medium, path) in [("f", &fifo), ("t", &fifo), ("s", &name)] {
+            let ctrl = format!("f=32,s=1,v=1,i=1,t={medium}");
+            assert!(send_apc(&mut t, &ctrl, path.as_bytes()).ends_with(FILE_ERROR));
+        }
+        let _ = std::fs::remove_file(&fifo);
+
+        let link = tmp("to-proc");
+        std::os::unix::fs::symlink("/proc/self/environ", &link).unwrap();
+        assert!(send_apc(&mut t, "f=8,s=1,v=1,i=1,t=f", link.as_bytes()).ends_with(FILE_ERROR));
+        std::fs::remove_file(link).unwrap();
+    }
+
+    #[test]
+    fn quiet_persists_across_chunks() {
+        let mut t = term(10, 5);
+        assert_eq!(send_apc(&mut t, "f=32,s=1,v=1,i=1,m=1,q=1", &[1, 2, 3]), "");
+        assert_eq!(send_apc(&mut t, "m=0", &[4]), "");
+        assert!(has(&mut t, 1));
+        assert_eq!(send_apc(&mut t, "f=32,s=1,v=1,i=1,m=1", &[1, 2, 3]), "");
+        assert_eq!(send_apc(&mut t, "m=0,q=1", &[4]), "");
+    }
+
+    #[test]
+    fn delete_aborts_an_upload() {
+        let mut t = term(10, 5);
+        send_apc(&mut t, "f=32,s=1,v=1,i=1,a=T", &[0; 4]);
+        send_apc(&mut t, "f=32,s=1,v=2,i=2,m=1", &[1; 6]);
+        assert_eq!(send_apc(&mut t, "a=d,d=I,i=1", b""), "");
+        assert!(!has(&mut t, 1)); // the delete itself ran
+        // what follows is a new command, not the rest of image 2
+        assert_eq!(send_apc(&mut t, "f=32,s=1,v=1,i=3", &[2; 4]), ok(3));
+        assert!(!has(&mut t, 2));
+    }
+
+    #[test]
+    fn delete_all_is_limited_to_the_screen() {
+        let mut t = term(10, 3);
+        t.set_cell_size(10, 10);
+        let px = [0; 4];
+        send_apc(&mut t, "f=32,s=1,v=1,i=1,a=T,c=1,r=1", &px);
+        t.feed(b"\r\n\n\n\n"); // image 1 is in the scrollback now
+        send_apc(&mut t, "f=32,s=1,v=1,i=2,a=T,U=1,c=1,r=1", &px);
+        send_apc(&mut t, "f=32,s=1,v=1,i=3", &px); // never placed
+        send_apc(&mut t, "f=32,s=1,v=1,i=4,a=T,c=1,r=1", &px);
+        send_apc(&mut t, "a=d,d=A", b"");
+        assert!(has(&mut t, 1) && has(&mut t, 2) && has(&mut t, 3) && !has(&mut t, 4));
+        assert_eq!(t.graphics.placements_len(), 2);
+
+        // a placement whose anchor was overwritten is gone from the screen too
+        send_apc(&mut t, "f=32,s=1,v=1,i=5,a=T,c=1,r=1", &px);
+        t.feed(b"\x1b[2J");
+        send_apc(&mut t, "a=d,d=A", b"");
+        assert!(!has(&mut t, 5));
+    }
+
+    #[test]
+    fn deletes_spare_virtual_placements() {
+        let mut t = term(10, 3);
+        send_apc(&mut t, "f=32,s=1,v=1,i=1,a=T,U=1,c=9,r=3,z=4", &[0; 4]);
+        for d in [
+            "a",
+            "A",
+            "c",
+            "C",
+            "p,x=1,y=1",
+            "Q,x=1,y=1,z=4",
+            "x,x=1",
+            "Y,y=1",
+            "z,z=4",
+            "Z,z=4",
+        ] {
+            assert_eq!(send_apc(&mut t, &format!("a=d,d={d}"), b""), "");
+            assert!(t.graphics.placement_get(1, 0).is_some(), "d={d}");
+        }
+        send_apc(&mut t, "a=d,d=i,i=1", b"");
+        assert!(t.graphics.placement_get(1, 0).is_none());
+    }
+
+    #[test]
+    fn delete_range() {
+        let mut t = term(20, 3);
+        for id in 1..=5 {
+            send_apc(&mut t, &format!("f=32,s=1,v=1,i={id},a=T,c=1,r=1"), &[0; 4]);
+        }
+        send_apc(&mut t, "f=32,s=1,v=1,a=T,c=1,r=1", &[0; 4]); // anonymous
+        send_apc(&mut t, "a=d,d=r,x=2,y=3", b"");
+        assert_eq!(t.graphics.placements_len(), 4);
+        assert!((1..=5).all(|id| has(&mut t, id)));
+        send_apc(&mut t, "a=d,d=R,x=3,y=4294967295", b"");
+        assert!(has(&mut t, 1) && has(&mut t, 2));
+        assert!((3..=5).all(|id| !has(&mut t, id)));
+        assert_eq!(t.graphics.placements_len(), 2); // image 1 and the anonymous one
+        assert_eq!(
+            send_apc(&mut t, "a=q,i=9,e=d,d=R,x=1,y=2", b""),
+            "\x1b_Gi=9,e=d,d=R,x=1,y=2;OK\x1b\\"
+        );
+    }
+
+    #[test]
+    fn reply_keys() {
+        let mut t = term(10, 5);
+        let px = [0; 4];
+        let r = send_apc(&mut t, "f=32,s=1,v=1,i=1,I=2", &px);
+        assert!(r.starts_with("\x1b_Gi=1,I=2;EINVAL:"));
+        assert!(!has(&mut t, 1));
+        assert_eq!(send_apc(&mut t, "f=32,s=1,v=1,i=1,p=3,a=q", &px), ok(1));
+        let r = send_apc(&mut t, "a=p,i=1,p=3", b"");
+        assert!(r.starts_with("\x1b_Gi=1,p=3;ENOENT:"));
+    }
+
+    #[test]
+    fn one_dimension_keeps_aspect_ratio() {
+        let mut t = term(40, 20);
+        t.set_cell_size(10, 20);
+        send_apc(&mut t, "f=8,s=100,v=50,i=1", &[0; 5000]);
+        for (keys, size) in [
+            ("c=20", (20, 5)), // 200x100 px
+            ("r=5", (20, 5)),
+            ("c=3", (3, 1)), // 30x15 px
+            ("c=3,r=9", (3, 9)),
+            ("x=50,c=10", (10, 5)), // the 50x50 px crop, at 100x100 px
+        ] {
+            send_apc(&mut t, &format!("a=p,U=1,i=1,{keys}"), b"");
+            let p = t.graphics.placement_get(1, 0).unwrap();
+            assert_eq!((p.cols, p.rows), size, "{keys}");
+        }
     }
 
     #[test]

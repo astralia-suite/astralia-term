@@ -12,11 +12,14 @@ use super::Term;
 use super::grid::{Cell, attr};
 use crate::core::base64;
 use crate::log_dbg;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
+use std::fs::{self, File, OpenOptions};
 use std::io::Read;
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
 
 /// Decoded-pixel budget across all stored images.
 pub const QUOTA_BYTES: usize = 64 << 20;
@@ -34,6 +37,7 @@ pub struct Image {
     pub bpp: u8,
     pub pixels: Box<[u8]>, // width * height * bpp, straight alpha, row-major
     transient: bool,       // 'N=1': evicted first when it has no placement
+    anonymous: bool,       // the client doesn't know its id
 }
 
 /// Source rectangle of an image, in pixels. w <= 0 or h <= 0 means the whole image.
@@ -296,6 +300,7 @@ impl Store {
             bpp: 4,
             pixels: rgba.into_boxed_slice(),
             transient: false,
+            anonymous: true,
         });
         id
     }
@@ -461,74 +466,113 @@ fn parse_control(data: &[u8], c: &mut Cmd) {
 
 // ---- payload decoding ----
 
-// Reads a regular file the client named. Device and pseudo-filesystem paths
-// are refused: the path comes from the program writing to the terminal, and
-// e.g. /dev/zero or /proc/self/mem must never be read on its behalf.
-fn read_whole_file(path: &[u8]) -> Option<Vec<u8>> {
-    if path.starts_with(b"/proc/")
-        || path.starts_with(b"/sys/")
-        || (path.starts_with(b"/dev/") && !path.starts_with(b"/dev/shm/"))
-    {
-        return None;
-    }
-    let path = Path::new(OsStr::from_bytes(path));
-    if !std::fs::metadata(path).ok()?.is_file() {
+// The path comes from the program writing to the terminal: e.g. /dev/zero or
+// /proc/self/mem must never be read on its behalf.
+fn is_special_path(path: &Path) -> bool {
+    path.starts_with("/proc")
+        || path.starts_with("/sys")
+        || (path.starts_with("/dev") && !path.starts_with("/dev/shm"))
+}
+
+// The path an open file really has, whatever happened to the one it was opened by.
+fn path_of(f: &File) -> Option<PathBuf> {
+    fs::read_link(fd_path(f)).ok()
+}
+
+fn fd_path(f: &File) -> PathBuf {
+    format!("/proc/self/fd/{}", f.as_raw_fd()).into()
+}
+
+// Opens without following a final symlink or blocking on a FIFO.
+fn open_nofollow(path: &Path) -> Option<File> {
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .ok()
+}
+
+fn read_regular(f: &File) -> Option<Vec<u8>> {
+    if !f.metadata().ok()?.is_file() {
         return None;
     }
     let mut buf = Vec::new();
-    std::fs::File::open(path)
-        .ok()?
-        .take(MAX_FILE_BYTES as u64)
-        .read_to_end(&mut buf)
-        .ok()?;
+    f.take(MAX_FILE_BYTES as u64).read_to_end(&mut buf).ok()?;
     (buf.len() < MAX_FILE_BYTES).then_some(buf)
+}
+
+// Reads a regular file the client named (t=f).
+fn read_file(path: &Path) -> Option<Vec<u8>> {
+    if is_special_path(path) {
+        return None;
+    }
+    let real = fs::canonicalize(path).ok()?;
+    if is_special_path(&real) || !fs::metadata(&real).ok()?.is_file() {
+        return None;
+    }
+    let f = open_nofollow(&real)?;
+    if is_special_path(&path_of(&f)?) {
+        return None;
+    }
+    read_regular(&f)
 }
 
 // Copies the object behind a POSIX shared memory name, then unlinks it: the
 // client hands ownership of the object to the terminal (t=s). Names follow
 // glibc's shm_open(): leading slashes dropped, no other '/', not "." or "..".
 fn read_shm(name: &[u8]) -> Option<Vec<u8>> {
-    use std::os::unix::fs::OpenOptionsExt;
     let name = &name[name.iter().position(|&c| c != b'/').unwrap_or(name.len())..];
     if name.is_empty() || name.contains(&b'/') || name == b"." || name == b".." || name.len() > 255
     {
         return None;
     }
-    let mut path = b"/dev/shm/".to_vec();
-    path.extend_from_slice(name);
-    let path = Path::new(OsStr::from_bytes(&path));
-    let mut f = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(path)
-        .ok()?;
-    let size = f.metadata().ok().map_or(0, |m| m.len() as usize);
-    let mut data = None;
-    if size > 0 && size <= MAX_FILE_BYTES {
-        let mut buf = Vec::with_capacity(size);
-        if (&mut f).take(size as u64).read_to_end(&mut buf).is_ok() {
-            data = Some(buf);
-        }
-    }
-    let _ = std::fs::remove_file(path);
+    let path = Path::new("/dev/shm").join(OsStr::from_bytes(name));
+    let f = open_nofollow(&path)?;
+    let data = read_regular(&f).filter(|d| !d.is_empty());
+    let _ = fs::remove_file(path);
     data
 }
 
-// The temp-file medium (t=t) lets the terminal delete the file once read, so
-// only files that a client plainly made for this purpose may be deleted: in
-// a temp directory and named with the protocol's marker.
-fn is_deletable_temp_file(path: &[u8]) -> bool {
-    if !path.windows(21).any(|w| w == b"tty-graphics-protocol") {
-        return false;
+// Whether a resolved path names a file made for t=t: in a temp directory and
+// carrying the protocol's marker.
+fn is_temp_image_path(path: &Path) -> bool {
+    let marker = b"tty-graphics-protocol";
+    let marked = path.as_os_str().as_bytes();
+    let tmpdir = std::env::var_os("TMPDIR").map(PathBuf::from);
+    marked.windows(marker.len()).any(|w| w == marker)
+        && ["/tmp".into(), "/dev/shm".into()]
+            .into_iter()
+            .chain(tmpdir.filter(|t| t.is_absolute()))
+            .filter_map(|d| fs::canonicalize(d).ok())
+            .any(|d| path.starts_with(d))
+}
+
+// Reads and deletes a temporary file (t=t). Both go through a descriptor of
+// its directory that has been checked, so changing the path meanwhile can't
+// redirect them.
+fn read_temp_file(path: &Path) -> Option<Vec<u8>> {
+    let real = fs::canonicalize(path).ok()?;
+    if !is_temp_image_path(&real) {
+        return None;
     }
-    let tmpdir = std::env::var_os("TMPDIR");
-    let tmpdir = tmpdir
-        .as_ref()
-        .map(|t| t.as_bytes())
-        .filter(|t| t.first() == Some(&b'/'));
-    path.starts_with(b"/tmp/")
-        || path.starts_with(b"/dev/shm/")
-        || tmpdir.is_some_and(|t| path.starts_with(t))
+    let name = real.file_name()?;
+    let dir = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
+        .open(real.parent()?)
+        .ok()?;
+    if !is_temp_image_path(&path_of(&dir)?.join(name)) {
+        return None;
+    }
+    let entry = fd_path(&dir).join(name);
+    let f = open_nofollow(&entry)?;
+    let data = read_regular(&f);
+    let id = |m: fs::Metadata| (m.dev(), m.ino());
+    let opened = f.metadata().ok().filter(|m| m.is_file()).map(id);
+    if opened.is_some() && opened == fs::symlink_metadata(&entry).ok().map(id) {
+        let _ = fs::remove_file(&entry);
+    }
+    data
 }
 
 // Keeps only the [offset, offset + size) slice (size 0: to the end).
@@ -655,31 +699,6 @@ fn decode_pixels(c: &Cmd, enc: &[u8]) -> Result<(Vec<u8>, i32, i32, u8), DecodeE
     Ok((px, c.width as i32, c.height as i32, bpp as u8))
 }
 
-// Which placements a delete command targets.
-#[derive(Default)]
-struct Filter {
-    all: bool,
-    image_id: u32, // used unless all or handle
-    pid: Option<u32>,
-    handle: Option<u32>, // a single non-virtual placement
-    z: Option<i32>,      // also required to match, if given
-}
-
-impl Filter {
-    fn matches(&self, p: &Placement) -> bool {
-        if self.z.is_some_and(|z| p.z != z) {
-            return false;
-        }
-        if self.all {
-            return true;
-        }
-        if let Some(h) = self.handle {
-            return p.non_virtual && p.handle == h;
-        }
-        p.image_id == self.image_id && self.pid.is_none_or(|pid| p.placement_id == pid)
-    }
-}
-
 // ---- feature queries ----
 
 fn feature_char(r: &mut String, key: char, value: u8) {
@@ -701,37 +720,32 @@ fn feature_int(r: &mut String, key: char, value: i32) {
 impl Term {
     // ---- replies ----
 
-    fn gfx_reply(&mut self, quiet: u32, ok: bool, id: u32, number: u32, code_msg: &str) {
+    fn gfx_reply(&mut self, c: &Cmd, ok: bool, code_msg: &str) {
         // Neither an id nor a number means the client never asked for a reply
         // (no i=/I= key); kitty never replies then, success or failure, and a
         // reply would leak into whatever reads the pty next.
-        if id == 0 && number == 0 {
+        if c.id == 0 && c.number == 0 {
             return;
         }
-        if quiet != 0 && (ok || quiet > 1) {
+        if c.quiet != 0 && (ok || c.quiet > 1) {
             return;
         }
-        let mut text = String::new();
-        if id != 0 {
-            text.push_str(&format!("i={id}"));
-        }
-        if number != 0 {
-            text.push_str(&format!(
-                "{}I={number}",
-                if text.is_empty() { "" } else { "," }
-            ));
-        }
-        text.push(';');
-        text.push_str(if ok { "OK" } else { code_msg });
-        self.reply_apc(&text);
+        let placement_id = if c.action == b'q' { 0 } else { c.placement_id };
+        let keys: Vec<String> = [("i", c.id), ("I", c.number), ("p", placement_id)]
+            .into_iter()
+            .filter(|(_, v)| *v != 0)
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect();
+        let msg = if ok { "OK" } else { code_msg };
+        self.reply_apc(&format!("{};{msg}", keys.join(",")));
     }
 
     fn gfx_ok(&mut self, c: &Cmd) {
-        self.gfx_reply(c.quiet, true, c.id, c.number, "");
+        self.gfx_reply(c, true, "");
     }
 
     fn gfx_err(&mut self, c: &Cmd, code: &str, msg: &str) {
-        self.gfx_reply(c.quiet, false, c.id, c.number, &format!("{code}:{msg}"));
+        self.gfx_reply(c, false, &format!("{code}:{msg}"));
     }
 
     // Every failure on a non-direct medium reads the same, so that replies
@@ -757,21 +771,21 @@ impl Term {
         self.alt.for_each_cell_mut(f);
     }
 
-    // Defaults cols/rows (when either is 0) from the source rectangle's pixel
-    // size and the cell size, then clamps to [1, 255]: each_anchor() looks back
-    // only that far, and a larger placement has no real use case.
+    // The cells a placement covers. Without c= and r= they follow the source
+    // rectangle's pixel size; with only one, the other keeps its aspect ratio.
+    // Clamped to [1, 255]: each_anchor() looks back only that far, and a
+    // larger placement has no real use case.
     fn resolve_placement_size(&self, src: SrcRect, cols: u32, rows: u32) -> (i32, i32) {
-        let cols = if cols == 0 {
-            (src.w + self.cell_width - 1) / self.cell_width
-        } else {
-            cols.min(255) as i32
+        let (cw, ch) = (self.cell_width as u64, self.cell_height as u64);
+        let (w, h) = (src.w.max(1) as u64, src.h.max(1) as u64);
+        let (c, r) = (cols.min(255) as u64, rows.min(255) as u64);
+        let (c, r) = match (c, r) {
+            (0, 0) => (w.div_ceil(cw), h.div_ceil(ch)),
+            (0, r) => ((r * ch * w).div_ceil(h * cw), r),
+            (c, 0) => (c, (c * cw * h).div_ceil(w * ch)),
+            both => both,
         };
-        let rows = if rows == 0 {
-            (src.h + self.cell_height - 1) / self.cell_height
-        } else {
-            rows.min(255) as i32
-        };
-        (cols.clamp(1, 255), rows.clamp(1, 255))
+        (c.clamp(1, 255) as i32, r.clamp(1, 255) as i32)
     }
 
     /// Creates the non-virtual placement, writes its anchor cell at the cursor,
@@ -868,14 +882,14 @@ impl Term {
         }
     }
 
-    // Deletes every placement the filter matches, blanking the grid cells of
-    // non-virtual ones. With free_images, an image no placement references
-    // afterwards is freed too (the uppercase d= variants).
-    fn delete_placements(&mut self, f: &Filter, free_images: bool) {
+    // Deletes every placement `hit` selects, blanking the grid cells of
+    // non-virtual ones. With free_images, an image that loses its last
+    // placement is freed too (the uppercase d= variants).
+    fn delete_placements(&mut self, free_images: bool, hit: impl Fn(&Placement) -> bool) {
         let mut handles = Vec::new();
         let mut ids = Vec::new();
         self.graphics.placements.retain(|p| {
-            if !f.matches(p) {
+            if !hit(p) {
                 return true;
             }
             if p.non_virtual {
@@ -890,65 +904,61 @@ impl Term {
             self.blank_cells_for_handle(h);
         }
         for id in ids {
-            if self.graphics.images.contains_key(&id) && !self.graphics.image_has_placements(id) {
+            if !self.graphics.image_has_placements(id) {
                 self.graphics.remove(id);
             }
         }
     }
 
-    // Deletes every non-virtual placement overlapping the screen rectangle
-    // (inclusive, 0-based), only those at z-index `z` if given.
-    fn delete_placements_at(
-        &mut self,
-        col_lo: i32,
-        col_hi: i32,
-        row_lo: i32,
-        row_hi: i32,
-        z: Option<i32>,
-        free_images: bool,
-    ) {
-        let (col_lo, col_hi) = (col_lo.max(0), col_hi.min(self.cols - 1));
+    // Handles of the non-virtual placements overlapping the screen rectangle
+    // (inclusive, 0-based).
+    fn placements_at(&mut self, cols: (i32, i32), rows: (i32, i32)) -> Vec<u32> {
+        let (col_lo, col_hi) = (cols.0.max(0), cols.1.min(self.cols - 1));
+        let (row_lo, row_hi) = (rows.0.max(0), rows.1.min(self.rows - 1));
         let mut hits = Vec::new();
-        let (lo, hi) = (row_lo.max(0), row_hi.min(self.rows - 1));
-        self.each_anchor(lo, hi, |p, _, col| {
-            if col <= col_hi && col + p.cols - 1 >= col_lo && z.is_none_or(|z| p.z == z) {
+        self.each_anchor(row_lo, row_hi, |p, _, col| {
+            if col <= col_hi && col + p.cols - 1 >= col_lo {
                 hits.push(p.handle);
             }
         });
-        // A handle reported twice is simply not found the second time
-        for h in hits {
-            self.delete_placements(
-                &Filter {
-                    handle: Some(h),
-                    ..Default::default()
-                },
-                free_images,
-            );
-        }
+        hits
+    }
+
+    // Handles that still have an anchor cell on either screen or its scrollback.
+    fn anchored_handles(&mut self) -> HashSet<u32> {
+        let mut handles = HashSet::new();
+        let mut f = |c: &mut Cell| {
+            if c.attrs & attr::IMAGE != 0 {
+                handles.insert(c.ul);
+            }
+            false
+        };
+        self.normal.for_each_cell_mut(&mut f);
+        self.alt.for_each_cell_mut(&mut f);
+        handles
     }
 
     // ---- commands ----
 
     // a=d: lowercase keys delete placements only, uppercase also free image
-    // data that no placement references any more.
+    // data that no placement references any more. Only an error gets a reply.
     fn handle_delete(&mut self, c: &Cmd) {
         let d = if c.del != 0 { c.del } else { b'a' };
         let upper = d.is_ascii_uppercase();
-        let (row, col) = (self.cursor.row, self.cursor.col);
-        let cx = c.x.max(1) as i32 - 1;
-        let cy = c.y.max(1) as i32 - 1;
-        match d.to_ascii_lowercase() {
+        let all_cols = (0, self.cols - 1);
+        let all_rows = (0, self.rows - 1);
+        let cx = c.x.clamp(1, i32::MAX as u32) as i32 - 1;
+        let cy = c.y.clamp(1, i32::MAX as u32) as i32 - 1;
+        let (cx, cy) = ((cx, cx), (cy, cy));
+        let at = match d.to_ascii_lowercase() {
             b'a' => {
-                self.delete_placements(
-                    &Filter {
-                        all: true,
-                        ..Default::default()
-                    },
-                    upper,
-                );
-                if upper {
-                    self.graphics.clear();
-                }
+                // Placements whose anchor was overwritten aren't displayed
+                // anywhere, and no other delete would find them
+                let visible = self.placements_at(all_cols, all_rows);
+                let anchored = self.anchored_handles();
+                return self.delete_placements(upper, |p| {
+                    p.non_virtual && (visible.contains(&p.handle) || !anchored.contains(&p.handle))
+                });
             }
             k @ (b'i' | b'n') => {
                 let img = if k == b'i' {
@@ -958,37 +968,46 @@ impl Term {
                 } else {
                     None
                 };
-                if let Some(image_id) = img {
-                    let pid = (c.placement_id != 0).then_some(c.placement_id);
-                    self.delete_placements(
-                        &Filter {
-                            image_id,
-                            pid,
-                            ..Default::default()
-                        },
-                        upper,
-                    );
-                    if upper && pid.is_none() {
-                        self.graphics.remove(image_id);
+                let Some(id) = img else { return };
+                let pid = c.placement_id;
+                self.delete_placements(upper, |p| {
+                    p.image_id == id && (pid == 0 || p.placement_id == pid)
+                });
+                if upper && pid == 0 {
+                    self.graphics.remove(id);
+                }
+                return;
+            }
+            b'r' => {
+                let ids: HashSet<u32> = self
+                    .graphics
+                    .images
+                    .values()
+                    .filter(|i| !i.anonymous && (c.x..=c.y).contains(&i.id))
+                    .map(|i| i.id)
+                    .collect();
+                self.delete_placements(false, |p| ids.contains(&p.image_id));
+                if upper {
+                    for id in ids {
+                        self.graphics.remove(id);
                     }
                 }
+                return;
             }
-            b'c' => self.delete_placements_at(col, col, row, row, None, upper),
-            b'p' => self.delete_placements_at(cx, cx, cy, cy, None, upper),
-            b'q' => self.delete_placements_at(cx, cx, cy, cy, Some(c.z), upper),
-            b'x' => self.delete_placements_at(cx, cx, 0, self.rows - 1, None, upper),
-            b'y' => self.delete_placements_at(0, self.cols - 1, cy, cy, None, upper),
-            b'z' => self.delete_placements(
-                &Filter {
-                    all: true,
-                    z: Some(c.z),
-                    ..Default::default()
-                },
-                upper,
-            ),
+            b'z' => return self.delete_placements(upper, |p| p.non_virtual && p.z == c.z),
+            b'c' => {
+                let (row, col) = (self.cursor.row, self.cursor.col);
+                self.placements_at((col, col), (row, row))
+            }
+            b'p' | b'q' => self.placements_at(cx, cy),
+            b'x' => self.placements_at(cx, all_rows),
+            b'y' => self.placements_at(all_cols, cy),
             _ => return self.gfx_err(c, "EINVAL", "unsupported delete target"),
-        }
-        self.gfx_ok(c);
+        };
+        let any_z = !matches!(d, b'q' | b'Q');
+        self.delete_placements(upper, |p| {
+            p.non_virtual && at.contains(&p.handle) && (any_z || p.z == c.z)
+        });
     }
 
     // a=p: creates a placement referencing an already-transmitted image,
@@ -1032,14 +1051,11 @@ impl Term {
             decoded
         } else {
             // The base64 payload is the file path or shared memory name, not data.
-            let read = if c.medium == b's' {
-                read_shm(&decoded)
-            } else {
-                let r = read_whole_file(&decoded);
-                if c.medium == b't' && is_deletable_temp_file(&decoded) {
-                    let _ = std::fs::remove_file(OsStr::from_bytes(&decoded));
-                }
-                r
+            let path = Path::new(OsStr::from_bytes(&decoded));
+            let read = match c.medium {
+                b's' => read_shm(&decoded),
+                b't' => read_temp_file(path),
+                _ => read_file(path),
             };
             let Some(read) = read else {
                 return self.gfx_file_err(c, "read failed");
@@ -1095,6 +1111,7 @@ impl Term {
             bpp,
             pixels: pixels.into_boxed_slice(),
             transient,
+            anonymous: c.id == 0 && !c.have_number,
         });
 
         if c.virtual_placement || c.action == b'T' {
@@ -1161,7 +1178,7 @@ impl Term {
             feature_int(&mut r, 'z', c.z);
         }
         if c.report == b'd' {
-            if c.del != 0 && b"AiInNcCpPqQxXyYzZ".contains(&c.del) {
+            if c.del != 0 && b"AiInNcCpPqQrRxXyYzZ".contains(&c.del) {
                 feature_char(&mut r, 'd', c.del);
             }
             for (k, v) in [('p', c.placement_id), ('x', c.x), ('y', c.y)] {
@@ -1193,14 +1210,24 @@ impl Term {
         let mut c = Cmd::default();
         parse_control(&body[..semi], &mut c);
 
+        if c.id != 0 && c.have_number {
+            return self.gfx_err(&c, "EINVAL", "both an image id and an image number");
+        }
+
         // Ahead of chunk handling: a feature query must not disturb a transfer in progress.
         if c.action == b'q' && c.report != 0 {
             return self.handle_feature_query(&c);
         }
 
+        if c.action == b'd' {
+            self.graphics.chunk = None; // any delete aborts an upload
+        }
+
         if let Some(ch) = &mut self.graphics.chunk {
             // Continuation chunk: only m/q are meaningful.
-            ch.cmd.quiet = c.quiet;
+            if c.quiet != 0 {
+                ch.cmd.quiet = c.quiet;
+            }
             ch.b64.extend_from_slice(payload);
             if c.more != 1 {
                 let ch = self.graphics.chunk.take().unwrap();

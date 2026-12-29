@@ -11,6 +11,7 @@
 //! A relative placement (`P=`) has a parent instead of a position. Its own `row`
 //! and `col` are only where it was created; `Store::locate()` finds where it is.
 use super::Term;
+use super::animation::{Animation, Patch, Pixels};
 use super::grid::{Cell, Grid, GridPoint, color};
 use super::kitty_placeholder;
 use crate::core::base64;
@@ -23,6 +24,8 @@ use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::Instant;
 
 /// Decoded-pixel budget across all stored images.
 pub const QUOTA_BYTES: usize = 64 << 20;
@@ -38,9 +41,27 @@ pub struct Image {
     /// Bytes per pixel: 4 is RGBA, 1 a palette index (`f=8`, opaque), 2 a
     /// palette index then alpha (`f=16`). Indices resolve at draw time.
     pub bpp: u8,
-    pub pixels: Box<[u8]>, // width * height * bpp, straight alpha, row-major
-    transient: bool,       // 'N=1': evicted first when it has no placement
-    anonymous: bool,       // the client doesn't know its id
+    pub pixels: Pixels, // width * height * bpp, straight alpha, row-major
+    transient: bool,    // 'N=1': evicted first when it has no placement
+    anonymous: bool,    // the client doesn't know its id
+    anim: Option<Box<Animation>>, // from the first animation command on
+    // First and last view row it was drawn on since its pixels last changed. An
+    // image that isn't drawn isn't animated either.
+    drawn: Option<(i32, i32)>,
+}
+
+impl Image {
+    fn bytes(&self) -> usize {
+        self.anim.as_ref().map_or(self.pixels.len(), |a| a.bytes())
+    }
+}
+
+// The rows of both ranges and those between them.
+fn join(a: Option<(i32, i32)>, b: Option<(i32, i32)>) -> Option<(i32, i32)> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some((a.0.min(b.0), a.1.max(b.1))),
+        _ => a.or(b),
+    }
 }
 
 /// A rectangle in pixels.
@@ -185,10 +206,11 @@ impl Placement {
 pub const Z_UNDER_BG: i32 = i32::MIN / 2;
 
 // Parsed control data for one APC command (first chunk, or a single-shot
-// transmission). Continuation chunks only ever change more/quiet.
+// transmission). Continuation chunks only ever change more/quiet. Named after
+// the keys' meaning for images; the animation actions reuse them for their own.
 #[derive(Clone, Debug)]
 struct Cmd {
-    action: u8,   // b't', b'T', b'q', b'd', b'p', or 0 (not given: transmit)
+    action: u8,   // b't', b'T', b'q', b'd', b'p', b'f', b'a', b'c', or 0 (not given: transmit)
     medium: u8,   // b'd' direct, b'f' file, b't' temp file, b's' shared memory
     compress: u8, // b'z' or 0
     del: u8,      // 'd' key's value, for action == 'd'
@@ -285,6 +307,8 @@ pub struct Store {
     placements: Vec<Placement>,
     /// What is displayed changed; the consumer clears it.
     pub dirty: bool,
+    /// View rows showing images whose pixels changed; the consumer clears it.
+    pub stale_rows: Option<(i32, i32)>,
     chunk: Option<Chunk>, // in-progress chunked (m=1) transmission
     // Internally-allocated image ids (sixel, anonymous), walking down from u32::MAX
     next_internal_id: u32,
@@ -301,6 +325,7 @@ impl Default for Store {
             tick: 0,
             placements: Vec::new(),
             dirty: false,
+            stale_rows: None,
             chunk: None,
             next_internal_id: u32::MAX,
             next_seq: 0,
@@ -341,13 +366,71 @@ impl Store {
         &self.placements
     }
 
-    /// Marks the image most recently used.
-    pub fn get(&mut self, id: u32) -> Option<&Image> {
+    /// The image, to be drawn on a view row. Marks it most recently used.
+    pub fn draw(&mut self, id: u32, row: i32) -> Option<&Image> {
         self.tick += 1;
         let tick = self.tick;
         let img = self.images.get_mut(&id)?;
         img.tick = tick;
+        img.drawn = join(img.drawn, Some((row, row)));
         Some(img)
+    }
+
+    /// To be called before everything is drawn again.
+    pub fn redraw_all(&mut self) {
+        self.dirty = false;
+        self.stale_rows = None;
+        for img in self.images.values_mut() {
+            img.drawn = None;
+        }
+    }
+
+    /// Moves animations on, and returns when to do so again. An animation whose
+    /// new frame has yet to be drawn doesn't count.
+    pub fn animate(&mut self, now: Instant) -> Option<Instant> {
+        let mut next: Option<Instant> = None;
+        for img in self.images.values_mut().filter(|i| i.drawn.is_some()) {
+            let Some(anim) = &mut img.anim else { continue };
+            if anim.advance(now) {
+                img.pixels = anim.shown();
+                self.stale_rows = join(self.stale_rows, img.drawn.take());
+            } else if let Some(due) = anim.due() {
+                next = Some(next.map_or(due, |n| n.min(due)));
+            }
+        }
+        next
+    }
+
+    // Runs a command on the frames of an image, which returns whether the
+    // displayed pixels changed.
+    fn update_frames(
+        &mut self,
+        id: u32,
+        f: impl FnOnce(&mut Animation) -> Result<bool, GfxError>,
+    ) -> Result<(), GfxError> {
+        let Some(img) = self.images.get_mut(&id) else {
+            return Ok(());
+        };
+        let before = img.bytes();
+        let root = &img.pixels;
+        let anim = img
+            .anim
+            .get_or_insert_with(|| Box::new(Animation::new(img.width, img.height, root.clone())));
+        let changed = f(anim);
+        if changed == Ok(true) {
+            img.pixels = anim.shown();
+            self.stale_rows = join(self.stale_rows, img.drawn.take());
+        }
+        self.tick += 1;
+        img.tick = self.tick;
+        self.total_bytes = self.total_bytes - before + img.bytes();
+        self.evict_to_quota(id);
+        changed.map(drop)
+    }
+
+    fn frame_count(&self, id: u32) -> usize {
+        let anim = self.images.get(&id).and_then(|i| i.anim.as_ref());
+        anim.map_or(1, |a| a.frame_count())
     }
 
     pub fn find(&self, id: u32) -> Option<&Image> {
@@ -370,7 +453,7 @@ impl Store {
 
     fn remove(&mut self, id: u32) {
         if let Some(img) = self.images.remove(&id) {
-            self.total_bytes -= img.pixels.len();
+            self.total_bytes -= img.bytes();
             self.placements.retain(|p| p.image_id != id);
             self.drop_orphans();
             self.dirty = true;
@@ -400,7 +483,7 @@ impl Store {
         img.tick = self.tick;
         let id = img.id;
         self.last_image_id = id;
-        self.total_bytes += img.pixels.len();
+        self.total_bytes += img.bytes();
         self.images.insert(id, img);
         self.evict_to_quota(id);
     }
@@ -428,9 +511,11 @@ impl Store {
             width,
             height,
             bpp: 4,
-            pixels: rgba.into_boxed_slice(),
+            pixels: Rc::new(rgba.into_boxed_slice()),
             transient: false,
             anonymous: true,
+            anim: None,
+            drawn: None,
         });
         id
     }
@@ -753,7 +838,7 @@ fn parse_control(data: &[u8], c: &mut Cmd) {
             b'Q' => c.parent_placement_id = n,
             b'H' => c.offset.0 = parse_int(val).clamp(-MAX_CELLS, MAX_CELLS),
             b'V' => c.offset.1 = parse_int(val).clamp(-MAX_CELLS, MAX_CELLS),
-            _ => {} // animation keys: unsupported
+            _ => {}
         }
         i = if vend < data.len() { vend + 1 } else { vend };
     }
@@ -882,7 +967,7 @@ fn slice_data(mut buf: Vec<u8>, offset: usize, size: usize) -> Option<Vec<u8>> {
     Some(buf)
 }
 
-type GfxError = (&'static str, &'static str); // code, message
+pub(super) type GfxError = (&'static str, &'static str); // code, message
 
 enum DecodeErr {
     Msg(&'static str, &'static str), // code, message
@@ -1028,7 +1113,14 @@ impl Term {
             return;
         }
         let placement_id = if c.action == b'q' { 0 } else { c.placement_id };
-        let keys: Vec<String> = [("i", c.id), ("I", c.number), ("p", placement_id)]
+        let frame = if c.action == b'f' { c.rows } else { 0 };
+        let ids = [
+            ("i", c.id),
+            ("I", c.number),
+            ("p", placement_id),
+            ("r", frame),
+        ];
+        let keys: Vec<String> = ids
             .into_iter()
             .filter(|(_, v)| *v != 0)
             .map(|(k, v)| format!("{k}={v}"))
@@ -1253,6 +1345,18 @@ impl Term {
                 p.is_on(alt) && p.covers_col(x) && p.row < rows && p.bottom() > 0
             }),
             b'y' => g.delete(upper, origins, |p| p.is_on(alt) && p.covers_row(y)),
+            b'f' => {
+                let id = match g.resolve_image(c) {
+                    Some(id) if c.id != 0 || c.have_number => id,
+                    _ => return,
+                };
+                if g.frame_count(id) > 1 {
+                    // If there is no space to keep the frames based on it, it stays
+                    let _ = g.update_frames(id, |a| a.delete(c.rows as usize, QUOTA_BYTES));
+                } else if upper {
+                    g.remove(id);
+                }
+            }
             _ => self.gfx_err(c, "EINVAL", "unsupported delete target"),
         }
     }
@@ -1277,12 +1381,16 @@ impl Term {
         }
     }
 
-    fn handle_transmit(&mut self, c: &Cmd, payload: &[u8]) {
+    // Reads and decodes transmitted pixels, replying itself if that fails.
+    // Returns them with their size and bytes per pixel.
+    fn load_pixels(&mut self, c: &Cmd, payload: &[u8]) -> Option<(Vec<u8>, i32, i32, u8)> {
         if !b"dfts".contains(&c.medium) {
-            return self.gfx_err(c, "EINVAL", "unknown transmission medium");
+            self.gfx_err(c, "EINVAL", "unknown transmission medium");
+            return None;
         }
         let Some(decoded) = base64::decode(payload) else {
-            return self.gfx_err(c, "EINVAL", "malformed base64 payload");
+            self.gfx_err(c, "EINVAL", "malformed base64 payload");
+            return None;
         };
 
         let data = if c.medium == b'd' {
@@ -1296,34 +1404,47 @@ impl Term {
                 _ => read_file(path),
             };
             let Some(read) = read else {
-                return self.gfx_file_err(c, "read failed");
+                self.gfx_file_err(c, "read failed");
+                return None;
             };
             match slice_data(read, c.data_offset, c.data_size) {
                 Some(d) => d,
-                None => return self.gfx_file_err(c, "S=/O= outside the data"),
+                None => {
+                    self.gfx_file_err(c, "S=/O= outside the data");
+                    return None;
+                }
             }
         };
 
         let (pixels, width, height, bpp) = match decode_pixels(c, &data) {
             Ok(v) => v,
             Err(DecodeErr::Msg(code, msg)) => {
-                return if c.medium != b'd' {
-                    self.gfx_file_err(c, msg)
+                if c.medium != b'd' {
+                    self.gfx_file_err(c, msg);
                 } else {
-                    self.gfx_err(c, code, msg)
-                };
+                    self.gfx_err(c, code, msg);
+                }
+                return None;
             }
             Err(DecodeErr::TooLarge) => (Vec::new(), 0, 0, 4),
         };
         drop(data);
 
         if pixels.is_empty() || pixels.len() > QUOTA_BYTES {
-            return if c.medium != b'd' {
-                self.gfx_file_err(c, "image exceeds the graphics memory quota")
+            if c.medium != b'd' {
+                self.gfx_file_err(c, "image exceeds the graphics memory quota");
             } else {
-                self.gfx_err(c, "ENOSPC", "image exceeds the graphics memory quota")
-            };
+                self.gfx_err(c, "ENOSPC", "image exceeds the graphics memory quota");
+            }
+            return None;
         }
+        Some((pixels, width, height, bpp))
+    }
+
+    fn handle_transmit(&mut self, c: &Cmd, payload: &[u8]) {
+        let Some((pixels, width, height, bpp)) = self.load_pixels(c, payload) else {
+            return;
+        };
 
         if c.action == b'q' {
             // Query: report whether this would have worked, without storing it.
@@ -1347,9 +1468,11 @@ impl Term {
             width,
             height,
             bpp,
-            pixels: pixels.into_boxed_slice(),
+            pixels: Rc::new(pixels.into_boxed_slice()),
             transient,
             anonymous: c.id == 0 && !c.have_number,
+            anim: None,
+            drawn: None,
         });
 
         let mut rc = c.clone();
@@ -1362,6 +1485,108 @@ impl Term {
         }
     }
 
+    // ---- animation ----
+
+    // The image an animation command is for. Unlike a=p, these need an id or
+    // number, and are ignored without one.
+    fn animated_image(&mut self, c: &Cmd) -> Option<u32> {
+        if c.id == 0 && !c.have_number {
+            return None;
+        }
+        let id = self.graphics.resolve_image(c);
+        if id.is_none() {
+            self.gfx_err(c, "ENOENT", "no image with that id");
+        }
+        id
+    }
+
+    fn is_indexed(&self, id: u32) -> bool {
+        self.graphics.find(id).is_some_and(|i| i.bpp != 4)
+    }
+
+    // a=f: adds a frame, or edits frame r=.
+    fn handle_frame(&mut self, c: &Cmd, payload: &[u8]) {
+        let Some(id) = self.animated_image(c) else {
+            return;
+        };
+        if self.is_indexed(id) || matches!(c.format, 8 | 16) {
+            return self.gfx_err(c, "EINVAL", "indexed images cannot be animated");
+        }
+        let mut c = c.clone(); // the reply has the number of the frame
+        let new = self.graphics.frame_count(id) as u32 + 1;
+        c.rows = if c.rows == 0 { new } else { c.rows.min(new) };
+        let Some((pixels, w, h, _)) = self.load_pixels(&c, payload) else {
+            return;
+        };
+        let img = self.graphics.find(id);
+        if img.is_none_or(|i| w > i.width || h > i.height) {
+            let msg = "frame larger than the image";
+            return if c.medium != b'd' && c.format == 100 {
+                self.gfx_file_err(&c, msg)
+            } else {
+                self.gfx_err(&c, "EINVAL", msg)
+            };
+        }
+        let patch = Patch {
+            x: c.x as usize,
+            y: c.y as usize,
+            w: w as usize,
+            h: h as usize,
+            pixels: pixels.into_boxed_slice(),
+            replace: c.cell_x == 1 || c.format == 24, // RGB is opaque
+            gap: c.z,
+        };
+        let (number, base) = (c.rows as usize, c.cols as usize);
+        self.update_and_reply(id, &c, |a| {
+            a.load(number, base, c.cell_y, patch, QUOTA_BYTES)
+        });
+    }
+
+    fn update_and_reply(
+        &mut self,
+        id: u32,
+        c: &Cmd,
+        f: impl FnOnce(&mut Animation) -> Result<bool, GfxError>,
+    ) {
+        match self.graphics.update_frames(id, f) {
+            Ok(()) => self.gfx_ok(c),
+            Err((code, msg)) => self.gfx_err(c, code, msg),
+        }
+    }
+
+    // a=a: controls the animation. Only an error gets a reply.
+    fn handle_animate(&mut self, c: &Cmd) {
+        let Some(id) = self.animated_image(c) else {
+            return;
+        };
+        if self.is_indexed(id) {
+            return; // has a single frame
+        }
+        let now = Instant::now();
+        let _ = self.graphics.update_frames(id, |a| {
+            a.set_gap(c.rows as usize, c.z);
+            let changed = a.show(c.cols as usize, now);
+            a.run(c.width, c.height, now);
+            Ok(changed)
+        });
+    }
+
+    // a=c: draws a part of a frame over another one.
+    fn handle_compose(&mut self, c: &Cmd) {
+        let Some(id) = self.animated_image(c) else {
+            return;
+        };
+        if self.is_indexed(id) {
+            return self.gfx_err(c, "EINVAL", "indexed images cannot be animated");
+        }
+        let at = |x: u32, y: u32| (x as usize, y as usize);
+        let src = (c.rows as usize, at(c.cell_x, c.cell_y));
+        let dst = (c.cols as usize, at(c.x, c.y));
+        self.update_and_reply(id, c, |a| {
+            a.compose(src, dst, at(c.w, c.h), c.no_move, QUOTA_BYTES)
+        });
+    }
+
     // a=q with e=<action>: echoes the keys supported for that action. An action
     // left out of the reply's e= key is unsupported; the reply is still OK.
     fn handle_feature_query(&mut self, c: &Cmd) {
@@ -1369,17 +1594,17 @@ impl Term {
             return;
         }
         let mut r = format!("i={}", c.id);
-        if b"tTqpd".contains(&c.report) {
+        if b"tTqpdfac".contains(&c.report) {
             feature_char(&mut r, 'e', c.report);
         }
-        if matches!(c.report, b't' | b'T' | b'q') {
+        if matches!(c.report, b't' | b'T' | b'q' | b'f') {
             if matches!(c.medium, b'f' | b't' | b's') {
                 feature_char(&mut r, 't', c.medium);
             }
             if c.compress == b'z' {
                 feature_char(&mut r, 'o', b'z');
             }
-            if matches!(c.format, 8 | 16 | 24 | 100) {
+            if matches!(c.format, 24 | 100) || (c.report != b'f' && matches!(c.format, 8 | 16)) {
                 feature_uint(&mut r, 'f', c.format);
             }
             feature_uint(&mut r, 's', c.width);
@@ -1411,8 +1636,34 @@ impl Term {
             feature_int(&mut r, 'H', c.offset.0);
             feature_int(&mut r, 'V', c.offset.1);
         }
+        if matches!(c.report, b'f' | b'a' | b'c') {
+            feature_uint(&mut r, 'c', c.cols);
+            feature_uint(&mut r, 'r', c.rows);
+        }
+        if matches!(c.report, b'f' | b'c') {
+            feature_uint(&mut r, 'x', c.x);
+            feature_uint(&mut r, 'y', c.y);
+            feature_uint(&mut r, 'Y', c.cell_y);
+        }
+        match c.report {
+            b'f' => feature_uint(&mut r, 'X', (c.cell_x == 1) as u32),
+            b'a' => {
+                feature_uint(&mut r, 's', if c.width <= 3 { c.width } else { 0 });
+                feature_uint(&mut r, 'v', c.height);
+            }
+            b'c' => {
+                feature_uint(&mut r, 'X', c.cell_x);
+                feature_uint(&mut r, 'w', c.w);
+                feature_uint(&mut r, 'h', c.h);
+                feature_uint(&mut r, 'C', c.no_move as u32);
+            }
+            _ => {}
+        }
+        if matches!(c.report, b'f' | b'a') {
+            feature_int(&mut r, 'z', c.z);
+        }
         if c.report == b'd' {
-            if c.del != 0 && b"AiInNcCpPqQrRxXyYzZ".contains(&c.del) {
+            if c.del != 0 && b"AiInNcCfFpPqQrRxXyYzZ".contains(&c.del) {
                 feature_char(&mut r, 'd', c.del);
             }
             for (k, v) in [('p', c.placement_id), ('x', c.x), ('y', c.y)] {
@@ -1428,6 +1679,7 @@ impl Term {
         match c.action {
             b'd' => self.handle_delete(c),
             b'q' | b't' | b'T' | 0 => self.handle_transmit(c, payload),
+            b'f' => self.handle_frame(c, payload),
             _ => self.gfx_err(c, "EINVAL", "unsupported action"),
         }
     }
@@ -1456,8 +1708,12 @@ impl Term {
             self.graphics.chunk = None; // any delete aborts an upload
         }
 
-        if c.action == b'p' {
-            return self.handle_placement(&c); // allowed between the chunks of an upload
+        // Allowed between the chunks of an upload
+        match c.action {
+            b'p' => return self.handle_placement(&c),
+            b'a' => return self.handle_animate(&c),
+            b'c' => return self.handle_compose(&c),
+            _ => {}
         }
 
         if let Some(ch) = &mut self.graphics.chunk {

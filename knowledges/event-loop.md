@@ -11,4 +11,5 @@ The single `epoll` loop, its token dispatch and its timers. Sources: `src/core/e
 
 ## Timers
 
+- The animation timer is armed for the next due frame only, in `App::animate`. It runs again right after a commit, because only images that were drawn are animated.
 - Every `Timer` wakeup must call `ack()`. Otherwise the fd stays readable and the loop spins on it forever.

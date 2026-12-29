@@ -1,6 +1,6 @@
 # Graphics
 
-Kitty graphics commands, image placements and Unicode placeholders. Sources: `src/term/graphics.rs`, `src/term/kitty_placeholder.rs`, `src/term/kitty_diacritics.rs`, `src/term/sixel.rs`.
+Kitty graphics commands, image placements and Unicode placeholders. Sources: `src/term/graphics.rs`, `src/term/animation.rs`, `src/term/kitty_placeholder.rs`, `src/term/kitty_diacritics.rs`, `src/term/sixel.rs`.
 
 ## Replies
 
@@ -28,6 +28,16 @@ Kitty graphics commands, image placements and Unicode placeholders. Sources: `sr
 - `ESC[2J`, `ESC[3J` and clearing the alternate screen also free images that lose their last placement, as in kitty. Images that were never placed stay.
 - An `Image::anonymous` image is freed with its last placement, whatever removed it. No command can place it again.
 - `d=r` skips `Image::anonymous` images. Their internal ids are unknown to the client but can fall inside its range.
+
+## Animation
+
+- Frames are stored as transmitted, a rectangle over a base frame or color. Storing every frame in full would exhaust the 64 MB quota with a short GIF. `Animation::bytes` also counts the rendered current frame.
+- `Image::pixels` always holds the current frame, so drawing code needs no knowledge of frames.
+- Editing, composing onto or deleting a frame first renders the frames based on it (`render_all`), so they keep their look. kitty changes them along with an edited base frame.
+- `Image::drawn` records the rows an image was drawn on, and `Store::animate` takes it when it shows a new frame. An animation therefore only moves on once its last frame was drawn, and one that is scrolled out, hidden or held back by a synchronized update stops without a timer.
+- Draw images through `Store::draw`, which records the row. `Store::redraw_all` must run before a full redraw, or images that are gone still count as visible.
+- A new frame marks `Store::stale_rows`, not `Store::dirty`, so only the rows of the image are redrawn.
+- `f=8` and `f=16` images are never animated.
 
 ## Placements
 

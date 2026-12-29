@@ -812,6 +812,7 @@ mod gfx {
     use super::*;
     use crate::core::base64;
     use graphics::QUOTA_BYTES;
+    use std::time::{Duration, Instant};
 
     // One full "ESC _G <ctrl>;<payload> ESC \" command; returns the reply.
     fn send_apc(t: &mut Term, ctrl: &str, payload: &[u8]) -> String {
@@ -831,11 +832,11 @@ mod gfx {
     }
 
     fn rgba(t: &mut Term, id: u32) -> Option<Vec<u8>> {
-        t.graphics.get(id).map(|i| i.pixels.to_vec())
+        t.graphics.find(id).map(|i| i.pixels.to_vec())
     }
 
     fn has(t: &mut Term, id: u32) -> bool {
-        t.graphics.get(id).is_some()
+        t.graphics.find(id).is_some()
     }
 
     fn zlib(data: &[u8]) -> Vec<u8> {
@@ -884,8 +885,8 @@ mod gfx {
         let mut t = term(10, 2);
         let px: Vec<u8> = (0..16).collect();
         assert_eq!(send_apc(&mut t, "f=32,s=2,v=2,i=1,a=T", &px), ok(1));
-        let img = t.graphics.get(1).unwrap();
-        assert!(img.width == 2 && img.height == 2 && *img.pixels == px[..]);
+        let img = t.graphics.find(1).unwrap();
+        assert!(img.width == 2 && img.height == 2 && **img.pixels == px[..]);
     }
 
     #[test]
@@ -993,8 +994,8 @@ mod gfx {
             send_apc(&mut t, "f=100,i=40,a=T", &png_rgba(3, 2, &px)),
             ok(40)
         );
-        let img = t.graphics.get(40).unwrap();
-        assert!(img.width == 3 && img.height == 2 && *img.pixels == px[..]);
+        let img = t.graphics.find(40).unwrap();
+        assert!(img.width == 3 && img.height == 2 && **img.pixels == px[..]);
     }
 
     // A single image over the quota is rejected outright (ENOSPC), and the
@@ -1062,10 +1063,10 @@ mod gfx {
             ok(1)
         );
         let img = t.graphics.find(1).unwrap();
-        assert!(img.bpp == 1 && *img.pixels == [1, 2, 248, 254]);
+        assert!(img.bpp == 1 && **img.pixels == [1, 2, 248, 254]);
         assert_eq!(send_apc(&mut t, "f=16,s=2,v=1,i=2", &[7, 255, 9, 0]), ok(2));
         let img = t.graphics.find(2).unwrap();
-        assert!(img.bpp == 2 && *img.pixels == [7, 255, 9, 0]);
+        assert!(img.bpp == 2 && **img.pixels == [7, 255, 9, 0]);
         assert_eq!(t.graphics.total_bytes(), 4 + 4);
         assert_eq!(
             send_apc(&mut t, "f=16,s=2,v=1,i=3", &[7, 255, 9]),
@@ -1075,7 +1076,7 @@ mod gfx {
             send_apc(&mut t, "f=8,s=2,v=1,i=4,o=z", &zlib(&[3, 4])),
             ok(4)
         );
-        assert_eq!(*t.graphics.find(4).unwrap().pixels, [3, 4]);
+        assert_eq!(**t.graphics.find(4).unwrap().pixels, [3, 4]);
     }
 
     #[test]
@@ -1620,6 +1621,237 @@ mod gfx {
         assert_eq!(shown(&t).len(), 10);
     }
 
+    // ---- animation ----
+
+    // Image 1, 2x1 px of RGB `a` and `b`, and its frames as they are shown.
+    fn animated() -> Term {
+        let mut t = term(10, 5);
+        assert_eq!(send_apc(&mut t, "f=24,s=2,v=1,i=1", b"aaabbb"), ok(1));
+        t
+    }
+
+    fn frame(t: &mut Term, keys: &str, data: &[u8]) -> String {
+        let r = send_apc(t, &format!("a=f,f=24,i=1,{keys}"), data);
+        let r = r.strip_prefix("\x1b_Gi=1,r=").unwrap();
+        r.strip_suffix("\x1b\\").unwrap().to_string()
+    }
+
+    // Shows frame `n` and returns it, with alpha 255 left out.
+    fn show(t: &mut Term, n: usize) -> String {
+        assert_eq!(send_apc(t, &format!("a=a,i=1,c={n}"), b""), "");
+        let px = rgba(t, 1).unwrap();
+        let px = px.chunks(4).map(|p| match p[3] {
+            255 => String::from_utf8_lossy(&p[..3]).into_owned(),
+            _ => format!("{p:?}"),
+        });
+        px.collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn frames_are_composed() {
+        let mut t = animated();
+        assert_eq!(frame(&mut t, "s=2,v=1", b"cccddd"), "2;OK");
+        assert_eq!(frame(&mut t, "s=1,v=1,x=1", b"eee"), "3;OK");
+        assert_eq!(frame(&mut t, "s=1,v=1,c=2", b"fff"), "4;OK");
+        assert_eq!(frame(&mut t, "s=1,v=1,x=1,Y=1668247807", b"ggg"), "5;OK");
+        assert_eq!(show(&mut t, 1), "aaa bbb");
+        assert_eq!(show(&mut t, 2), "ccc ddd");
+        assert_eq!(show(&mut t, 3), "[0, 0, 0, 0] eee");
+        assert_eq!(show(&mut t, 4), "fff ddd");
+        assert_eq!(show(&mut t, 5), "cop ggg");
+        assert_eq!(show(&mut t, 6), "cop ggg"); // there is none
+
+        // Editing: the frame is the background, and frames based on it stay as they are
+        assert_eq!(frame(&mut t, "s=1,v=1,r=2", b"hhh"), "2;OK");
+        assert_eq!(show(&mut t, 2), "hhh ddd");
+        assert_eq!(show(&mut t, 4), "fff ddd");
+        // Data outside the image is cut off
+        assert_eq!(frame(&mut t, "s=2,v=1,x=1,r=1", b"iiijjj"), "1;OK");
+        assert_eq!(frame(&mut t, "s=1,v=1,x=9,y=9,r=1", b"kkk"), "1;OK");
+        assert_eq!(show(&mut t, 1), "aaa iii");
+        assert_eq!(frame(&mut t, "s=1,v=1,r=99,c=1", b"lll"), "6;OK"); // a new one
+        assert_eq!(show(&mut t, 6), "lll iii");
+
+        // Blending, and replacing
+        send_apc(&mut t, "a=f,i=1,s=1,v=1,c=1", &[255, 0, 0, 51]);
+        send_apc(&mut t, "a=f,i=1,s=1,v=1,c=1,X=1", &[255, 0, 0, 51]);
+        send_apc(&mut t, "a=f,i=1,s=1,v=1,Y=65408", &[255, 0, 0, 128]);
+        show(&mut t, 7);
+        assert_eq!(rgba(&mut t, 1).unwrap()[..4], [129, 78, 78, 255]);
+        assert_eq!(show(&mut t, 8), "[255, 0, 0, 51] iii");
+        assert_eq!(show(&mut t, 9), "[170, 0, 85, 192] [0, 0, 255, 128]");
+
+        // A long chain of frames
+        let mut t = animated();
+        for i in 0..20 {
+            let keys = format!("s=1,v=1,x={},c={}", i % 2, i + 1);
+            frame(&mut t, &keys, &[b'A' + i as u8; 3]);
+        }
+        assert_eq!(show(&mut t, 21), "SSS TTT");
+        assert_eq!(show(&mut t, 2), "AAA bbb");
+    }
+
+    #[test]
+    fn frame_errors() {
+        let mut t = animated();
+        assert_eq!(
+            send_apc(&mut t, "a=f,i=9,f=24,s=1,v=1", b"abc"),
+            "\x1b_Gi=9;ENOENT:no image with that id\x1b\\"
+        );
+        assert_eq!(send_apc(&mut t, "a=f,f=24,s=1,v=1", b"abc"), "");
+        assert_eq!(send_apc(&mut t, "a=a,s=3", b""), "");
+        assert!(send_apc(&mut t, "a=a,i=9,s=3", b"").contains("ENOENT"));
+        assert!(frame(&mut t, "s=3,v=1", b"aaabbbccc").starts_with("2;EINVAL"));
+        assert!(frame(&mut t, "s=2,v=1", b"aaa").starts_with("2;EINVAL"));
+        assert!(frame(&mut t, "s=1,v=1,c=2", b"aaa").starts_with("2;EINVAL")); // on itself
+        assert!(send_apc(&mut t, "a=f,i=1,f=8,s=1,v=1", b"a").contains("EINVAL"));
+        send_apc(&mut t, "f=8,s=1,v=1,i=2", b"a");
+        assert!(send_apc(&mut t, "a=f,i=2,f=24,s=1,v=1", b"aaa").contains("EINVAL"));
+        assert!(send_apc(&mut t, "a=c,i=2,r=1,c=1", b"").contains("EINVAL"));
+        assert_eq!(show(&mut t, 2), "aaa bbb"); // no frame was added
+
+        // In chunks, with a placement in between
+        let mut chunk = |keys: &str, data: &[u8]| send_apc(&mut t, keys, data);
+        assert_eq!(chunk("a=f,i=1,f=24,s=2,v=1,m=1", b"ccc"), "");
+        assert_eq!(chunk("a=a,i=1,s=1", b""), "");
+        assert_eq!(chunk("a=f,m=0", b"ddd"), "\x1b_Gi=1,r=2;OK\x1b\\");
+        assert_eq!(show(&mut t, 2), "ccc ddd");
+    }
+
+    #[test]
+    fn frames_can_be_composed_by_command() {
+        let mut t = animated();
+        frame(&mut t, "s=2,v=1", b"cccddd");
+        frame(&mut t, "s=1,v=1,c=2", b"eee");
+        assert_eq!(send_apc(&mut t, "a=c,i=1,r=1,c=2,w=1,x=1", b""), ok(1));
+        assert_eq!(show(&mut t, 2), "ccc aaa");
+        assert_eq!(show(&mut t, 3), "eee ddd"); // based on frame 2
+        assert_eq!(send_apc(&mut t, "a=c,i=1,r=3,c=3,w=1,X=1", b""), ok(1));
+        assert_eq!(show(&mut t, 3), "ddd ddd");
+        assert_eq!(send_apc(&mut t, "a=c,i=1,r=1,c=3", b""), ok(1));
+        assert_eq!(show(&mut t, 3), "aaa bbb");
+        for (keys, code) in [
+            ("r=4,c=1", "ENOENT"),
+            ("r=1", "ENOENT"),
+            ("r=1,c=2,x=1", "EINVAL"),
+            ("r=1,c=2,w=1,X=2", "EINVAL"),
+            ("r=1,c=2,w=4294967295,X=4294967295", "EINVAL"),
+            ("r=1,c=1", "EINVAL"),
+        ] {
+            let r = send_apc(&mut t, &format!("a=c,i=1,{keys}"), b"");
+            assert!(r.contains(code), "{keys}: {r}");
+        }
+    }
+
+    #[test]
+    fn frame_deletion() {
+        let mut t = animated();
+        frame(&mut t, "s=2,v=1", b"cccddd");
+        frame(&mut t, "s=1,v=1,c=2", b"eee");
+        frame(&mut t, "s=2,v=1", b"fffggg");
+        show(&mut t, 2);
+        assert_eq!(send_apc(&mut t, "a=d,d=f,i=1,r=2", b""), "");
+        assert_eq!(show(&mut t, 0), "eee ddd"); // the next one is shown instead
+        send_apc(&mut t, "a=d,d=f,i=1", b"");
+        assert_eq!(show(&mut t, 0), "eee ddd");
+        assert_eq!(show(&mut t, 2), "fff ggg");
+        send_apc(&mut t, "a=d,d=F,i=1,r=99", b""); // the last one
+        assert_eq!(show(&mut t, 0), "eee ddd");
+        send_apc(&mut t, "a=d,d=f,i=1", b"");
+        assert!(has(&mut t, 1));
+        assert_eq!(t.graphics.total_bytes(), 8);
+        send_apc(&mut t, "a=d,d=F,i=1", b"");
+        assert!(!has(&mut t, 1) && t.graphics.total_bytes() == 0);
+    }
+
+    #[test]
+    fn frames_count_against_the_quota() {
+        let mut t = term(10, 5);
+        let px = vec![0; 2048 * 1024 * 3]; // 8 MB as RGBA
+        send_apc(&mut t, "f=24,s=2048,v=1024,i=2", &px);
+        send_apc(&mut t, "f=24,s=2048,v=1024,i=1", &px);
+        for _ in 0..5 {
+            let r = send_apc(&mut t, "a=f,i=1,f=24,s=2048,v=1024", &px);
+            assert!(r.contains("OK"));
+            assert!(t.graphics.total_bytes() <= QUOTA_BYTES);
+        }
+        assert!(!has(&mut t, 2)); // evicted
+        let r = send_apc(&mut t, "a=f,i=1,f=24,s=2048,v=1024", &px);
+        assert!(r.contains("r=7;ENOSPC"), "{r}");
+        // Rendering the frames based on a deleted one doesn't fit either
+        for c in ["c=1", "c=1", "c=1"] {
+            send_apc(&mut t, &format!("a=f,i=1,f=24,s=1,v=1,{c}"), b"aaa");
+        }
+        let before = t.graphics.total_bytes();
+        send_apc(&mut t, "a=d,d=f,i=1,r=1", b"");
+        assert_eq!(t.graphics.total_bytes(), before);
+        send_apc(&mut t, "f=24,s=1,v=1,i=1", b"aaa");
+        assert_eq!(t.graphics.total_bytes(), 4);
+    }
+
+    #[test]
+    fn animations_run() {
+        let ms = Duration::from_millis;
+        // Red shows the time of the frame's turn
+        let start = |keys: &str| {
+            let mut t = animated();
+            frame(&mut t, "s=2,v=1,z=30", b"222222");
+            frame(&mut t, "s=2,v=1,z=-1", b"333333"); // gapless
+            frame(&mut t, "s=2,v=1", b"444444"); // 40 ms
+            send_apc(&mut t, "a=a,i=1,r=1,z=20", b"");
+            send_apc(&mut t, &format!("a=a,i=1,{keys}"), b"");
+            t
+        };
+        // The frames shown when drawn at `times`, and if there's another one to come
+        let play = |t: &mut Term, times: &[u64]| {
+            let t0 = Instant::now();
+            let mut seen = String::new();
+            let mut due = None;
+            for &at in times {
+                t.graphics.draw(1, 0);
+                t.graphics.animate(t0 + ms(at));
+                let img = t.graphics.draw(1, 0).unwrap();
+                seen.push(img.pixels[0] as char);
+                due = t.graphics.animate(t0 + ms(at));
+            }
+            (seen, due.is_some())
+        };
+        let mut t = start("s=3");
+        let times = [0, 19, 21, 49, 51, 89, 91, 111, 141];
+        assert_eq!(play(&mut t, &times), ("aa2244a24".into(), true));
+        assert_eq!(play(&mut start("s=3,v=1"), &[21, 51, 91, 111]).0, "24a2");
+        // v=2 plays once, and ends on the last frame
+        let mut t = start("s=3,v=2");
+        assert_eq!(play(&mut t, &[21, 51, 91, 999]), ("2444".into(), false));
+        send_apc(&mut t, "a=a,i=1,s=3", b""); // resets the count
+        assert_eq!(play(&mut t, &[0]).1, true);
+        // Loading: waits for more
+        let mut t = start("s=2");
+        assert_eq!(play(&mut t, &[21, 51, 91]), ("244".into(), false));
+        frame(&mut t, "s=2,v=1", b"555555");
+        assert_eq!(play(&mut t, &[141]), ("5".into(), false));
+        // Stopped, or without gaps
+        assert_eq!(play(&mut start("s=1"), &[99]), ("a".into(), false));
+        let mut t = animated();
+        frame(&mut t, "s=2,v=1,z=-1", b"222222");
+        send_apc(&mut t, "a=a,i=1,s=3", b"");
+        assert_eq!(play(&mut t, &[99]), ("a".into(), false));
+
+        // Only while drawn; a new frame has to be drawn first
+        let mut t = start("s=3");
+        let late = Instant::now() + ms(9999);
+        assert_eq!(t.graphics.animate(late), None);
+        assert_eq!(rgba(&mut t, 1).unwrap()[0], b'a');
+        t.graphics.draw(1, 2);
+        t.graphics.draw(1, 3);
+        assert_eq!(t.graphics.animate(late), None);
+        assert_eq!(t.graphics.stale_rows, Some((2, 3)));
+        assert_eq!(t.graphics.animate(late + ms(9999)), None);
+        assert_eq!(rgba(&mut t, 1).unwrap()[0], b'2');
+        t.graphics.draw(1, 2);
+        assert_eq!(t.graphics.animate(late), Some(late + ms(30)));
+    }
+
     #[test]
     fn placeholder_images_are_letterboxed() {
         let mut t = term(40, 20);
@@ -1979,14 +2211,29 @@ mod gfx {
         );
 
         // Unimplemented actions and values are simply left out of the reply.
-        assert_eq!(send_apc(&mut t, "a=q,i=33,e=f", b""), ok(33));
+        assert_eq!(send_apc(&mut t, "a=q,i=33,e=r", b""), ok(33));
+        for (query, reply) in [
+            (
+                "e=f,f=8,c=1,r=2,x=3,y=4,X=1,Y=5,z=-1",
+                "e=f,c=1,r=2,x=3,y=4,Y=5,X=1,z=-1",
+            ),
+            ("e=f,X=2", "e=f"),
+            ("e=a,s=3,v=2,c=1,r=4,z=9", "e=a,c=1,r=4,s=3,v=2,z=9"),
+            (
+                "e=c,c=1,r=2,x=3,y=4,X=5,Y=6,w=7,h=8,C=1",
+                "e=c,c=1,r=2,x=3,y=4,Y=6,X=5,w=7,h=8,C=1",
+            ),
+        ] {
+            let r = send_apc(&mut t, &format!("a=q,i=33,{query}"), b"");
+            assert_eq!(r, format!("\x1b_Gi=33,{reply};OK\x1b\\"));
+        }
         assert_eq!(
             send_apc(&mut t, "a=q,i=34,e=T,f=16,z=-1,N=1,P=1,Q=2,H=-3,V=4", b""),
             "\x1b_Gi=34,e=T,f=16,N=1,P=1,Q=2,z=-1,H=-3,V=4;OK\x1b\\"
         );
         assert_eq!(
             send_apc(&mut t, "a=q,i=35,e=d,d=f", b""),
-            "\x1b_Gi=35,e=d;OK\x1b\\"
+            "\x1b_Gi=35,e=d,d=f;OK\x1b\\"
         );
         assert_eq!(
             send_apc(&mut t, "a=q,i=35,e=d,d=Z,z=2", b""),
@@ -2052,8 +2299,8 @@ mod gfx {
             send_apc(&mut t, "f=100,i=1,o=z", &zlib(&png_rgba(2, 2, &px))),
             ok(1)
         );
-        let img = t.graphics.get(1).unwrap();
-        assert!(img.width == 2 && *img.pixels == px[..]);
+        let img = t.graphics.find(1).unwrap();
+        assert!(img.width == 2 && **img.pixels == px[..]);
     }
 
     #[test]

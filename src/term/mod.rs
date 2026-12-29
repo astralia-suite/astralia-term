@@ -1,5 +1,6 @@
 //! Terminal state: grids, cursor, modes, colors, C0/ESC handling. CSI, OSC,
 //! graphics, selection and links live in sibling modules as `impl Term` blocks.
+mod animation;
 pub mod composed;
 mod csi;
 pub mod graphics;

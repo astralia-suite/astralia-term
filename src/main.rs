@@ -25,6 +25,7 @@ use std::ffi::{CString, OsString};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
+use std::time::Instant;
 
 const APP_ID: &str = "astralia-term";
 const DEFAULT_FONT: &str = "monospace:size=15";
@@ -46,6 +47,7 @@ const TOKEN_BLINK: u64 = 3;
 const TOKEN_SYNC: u64 = 4;
 const TOKEN_BELL: u64 = 5;
 const TOKEN_PALETTE: u64 = 6;
+const TOKEN_ANIMATION: u64 = 7;
 
 fn now_ns() -> u64 {
     let mut ts = libc::timespec {
@@ -81,6 +83,8 @@ struct App {
     sync: Timer,
     sync_armed: bool,
     bell: Timer, // one-shot: ends the visual-bell flash
+    animation: Timer,
+    animation_due: Option<Instant>, // what `animation` is armed for
 
     key_serial: u32,        // of the last key event
     mouse_button_held: u32, // 0 = none, else 1-3; for 1002 drag reporting
@@ -218,6 +222,18 @@ impl App {
             self.sync_armed = self.term.modes.sync_updates;
             self.sync
                 .set(if self.sync_armed { SYNC_TIMEOUT_NS } else { 0 }, 0);
+        }
+        self.animate();
+    }
+
+    /// Shows the image frames that are due, and arms the timer for the next one.
+    fn animate(&mut self) {
+        let now = Instant::now();
+        let due = self.term.graphics.animate(now);
+        if due != self.animation_due {
+            self.animation_due = due;
+            let ns = due.map_or(0, |t| (t - now).as_nanos().max(1) as u64);
+            self.animation.set(ns, 0);
         }
     }
 
@@ -644,6 +660,7 @@ impl App {
             .frame(&self.fonts, &mut self.term, &tgt, &mut self.damage);
         self.frame_ready = false;
         self.backend.commit(&self.damage);
+        self.animate(); // only images that were drawn count
     }
 
     // ---- palette sync ----
@@ -737,6 +754,10 @@ impl App {
                     log_dbg!("main", "synchronized update timed out");
                     self.term.modes.sync_updates = false;
                 }
+            }
+            TOKEN_ANIMATION => {
+                self.animation.ack();
+                self.animation_due = None; // render_hook() goes on from here
             }
             TOKEN_PALETTE => self.palette_ready(),
             t if t >= backend::TOKEN_BASE => {
@@ -932,7 +953,9 @@ fn run(opts: Options) -> i32 {
         Ok(s) => s,
         Err(e) => return fail("failed to set up signals", e),
     };
-    let (Ok(blink), Ok(sync), Ok(bell)) = (Timer::new(), Timer::new(), Timer::new()) else {
+    let (Ok(blink), Ok(sync), Ok(bell), Ok(animation)) =
+        (Timer::new(), Timer::new(), Timer::new(), Timer::new())
+    else {
         log_err!("main", "failed to create timers");
         return 1;
     };
@@ -941,6 +964,7 @@ fn run(opts: Options) -> i32 {
         (blink.fd(), TOKEN_BLINK),
         (sync.fd(), TOKEN_SYNC),
         (bell.fd(), TOKEN_BELL),
+        (animation.fd(), TOKEN_ANIMATION),
     ] {
         if let Err(e) = ev.add(fd, EPOLLIN, token) {
             return fail("failed to register fd", e);
@@ -1000,6 +1024,8 @@ fn run(opts: Options) -> i32 {
         sync,
         sync_armed: false,
         bell,
+        animation,
+        animation_due: None,
         key_serial: 0,
         mouse_button_held: 0,
         click_count: 0,

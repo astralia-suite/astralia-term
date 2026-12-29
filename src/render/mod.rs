@@ -278,6 +278,7 @@ impl Renderer {
             || t.colors_changed
             || t.selection_changed
             || t.graphics.dirty
+            || t.graphics.stale_rows.is_some()
             || (0..t.rows).any(|i| t.grid_ref().row_ref(i).dirty)
     }
 
@@ -640,7 +641,7 @@ impl Renderer {
             if !zs.contains(&p.z) || !(p.row..p.bottom()).contains(&row_idx) {
                 continue;
             }
-            let Some(img) = t.graphics.get(p.image_id) else {
+            let Some(img) = t.graphics.draw(p.image_id, row_idx) else {
                 continue;
             };
             let dest = Rect {
@@ -675,10 +676,10 @@ impl Renderer {
         if plc.cols <= 0 || plc.rows <= 0 || row >= plc.rows || col >= plc.cols {
             return;
         }
-        let Some(img) = t.graphics.get(plc.image_id) else {
+        let (cw, ch) = (fonts.cell_width, fonts.cell_height);
+        let Some(img) = t.graphics.draw(plc.image_id, (y - self.pad_y) / ch) else {
             return;
         };
-        let (cw, ch) = (fonts.cell_width, fonts.cell_height);
         let mut dest = plc.letterbox(img, cw, ch);
         dest.x += x - col * cw;
         dest.y += y - row * ch;
@@ -914,6 +915,7 @@ impl Renderer {
                 tgt.width,
                 tgt.height,
             );
+            t.graphics.redraw_all();
             t.grid().mark_all_dirty();
             damage.push(DamageRect {
                 x: 0,
@@ -923,6 +925,11 @@ impl Renderer {
             });
         }
 
+        if let Some((first, last)) = t.graphics.stale_rows.take() {
+            for r in first..=last.min(t.rows - 1) {
+                t.grid().row(r).dirty = true;
+            }
+        }
         // Dirty flags track live rows; a scrolled-back view redraws everything
         let all_rows = full || t.view_offset > 0;
         if !all_rows {
@@ -983,7 +990,6 @@ impl Renderer {
         t.view_changed = false;
         t.colors_changed = false;
         t.selection_changed = false;
-        t.graphics.dirty = false;
         self.last_cursor_row = t.cursor.row + t.view_offset;
         self.last_width = tgt.width;
         self.last_height = tgt.height;

@@ -673,16 +673,14 @@ impl Term {
                     self.fill_row(r, 0, cols, blank);
                 }
                 let alt = self.modes.alt_screen;
-                self.graphics
-                    .delete(true, |p| p.is_on(alt) && p.bottom() > 0);
+                self.delete_images(|p| p.is_on(alt) && p.bottom() > 0);
             }
             3 => {
                 let used = self.grid_ref().scrollback_used;
                 self.selection_on_rows(-used, -1);
                 self.grid().scrollback_used = 0;
                 let alt = self.modes.alt_screen;
-                self.graphics
-                    .delete(true, |p| p.is_on(alt) && p.bottom() <= 0);
+                self.delete_images(|p| p.is_on(alt) && p.bottom() <= 0);
                 self.scroll_view_reset();
             }
             _ => {}
@@ -979,7 +977,7 @@ impl Term {
         self.scroll_view_reset();
         self.selection_clear();
         if clear {
-            self.graphics.delete(true, |p| p.is_on(true));
+            self.delete_images(|p| p.is_on(true));
         }
 
         let cols = self.cols as usize;

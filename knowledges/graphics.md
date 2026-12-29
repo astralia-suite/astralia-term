@@ -40,6 +40,12 @@ Kitty graphics commands, image placements and Unicode placeholders. Sources: `sr
 - `Grid::resize` tracks images apart from the cursor points: they may lie outside the grid, and must neither lengthen a line nor keep blank rows. The alternate screen's images follow its text, which moves up if the cursor would end up below the new size.
 - A placeholder run wrapped by a resize goes on inheriting from the row above (`kitty_placeholder::run_before`).
 - Placeholders show the whole image, letterboxed, and ignore `x`, `y`, `w`, `h`, `X` and `Y`.
+- A relative placement (`P=`) stores its parent and an offset. Its own row and column are only where it was created, so anything that asks where an image is must use `Store::locate` or `Term::displayed_images`, and code that moves images must skip it (`is_root_on`).
+- Parents are referred to by `Placement::uid`, since `p=` can be missing or repeated. Replacing a placement keeps its `uid`, so its children stay attached.
+- Children go with their parent, and their images are freed with their last placement even for a lowercase delete, as the spec says.
+- `ETOODEEP` counts the levels of children below a placement too. kitty only counts those above, which lets chains grow past the limit by giving a parent a new parent.
+- A child of a virtual placement is hidden while there are no placeholders for it. Deletes then go by where it was created, as in kitty.
+- Text can move placeholders, and with them relative images, without setting `Store::dirty`. The renderer therefore also redraws fully when the frame's image list changed.
 - `Store::dirty` forces a full redraw. Images cover rows that aren't dirty, so they would go stale. Set it on any change to what is displayed.
 - `draw_row` draws non-virtual images in three `z` passes. Below `Z_UNDER_BG` (`INT32_MIN / 2`), they go after a default-background prefill, and only non-default background runs are filled over them. From there to `-1`, they go after backgrounds and before glyphs. `0` and above go after glyphs. Placeholder (`U=1`) images are drawn as text and ignore `z`, as in kitty.
 - Frame images are sorted by `(z, image_id)`.

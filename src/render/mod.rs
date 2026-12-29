@@ -597,20 +597,18 @@ impl Renderer {
         );
     }
 
-    /// Collects the visible placements.
-    fn collect_frame_images(&mut self, t: &Term) {
-        let visible = t.graphics.placements().iter().filter_map(|p| {
-            let row = p.row + t.view_offset;
-            let shown =
-                p.is_on(t.modes.alt_screen) && row < t.rows && p.bottom() + t.view_offset > 0;
-            let mut p = *p;
-            p.row = row;
-            shown.then_some(p)
+    /// Collects the visible placements. Returns whether they changed.
+    fn collect_frame_images(&mut self, t: &Term) -> bool {
+        let visible = t.displayed_images().filter_map(|mut p| {
+            p.row += t.view_offset;
+            (p.row < t.rows && p.bottom() > 0).then_some(p)
         });
-        self.frame_images.clear();
-        self.frame_images.extend(visible);
+        let mut images: Vec<_> = visible.collect();
         // Lower z first; the lower id first at equal z, as the spec says
-        self.frame_images.sort_by_key(|p| (p.z, p.image_id));
+        images.sort_by_key(|p| (p.z, p.image_id));
+        let changed = images != self.frame_images;
+        self.frame_images = images;
+        changed
     }
 
     /// True if a placement with `z` in `zs` covers view row `row_idx`.
@@ -671,20 +669,13 @@ impl Renderer {
         let Some((row, col, msb)) = kitty_placeholder::resolve(run, pc, c.fg, c.ul) else {
             return;
         };
-        let image_id = color::value(c.fg) | ((msb as u32 & 0xff) << 24);
-        let placement_id = color::value(c.ul);
-        let g = &t.graphics;
-        let Some(plc) = g
-            .placement_get(image_id, placement_id)
-            .or_else(|| g.placement_get_any(image_id))
-            .copied()
-        else {
+        let Some(plc) = t.graphics.placeholder_placement(c, msb).copied() else {
             return;
         };
         if plc.cols <= 0 || plc.rows <= 0 || row >= plc.rows || col >= plc.cols {
             return;
         }
-        let Some(img) = t.graphics.get(image_id) else {
+        let Some(img) = t.graphics.get(plc.image_id) else {
             return;
         };
         let (cw, ch) = (fonts.cell_width, fonts.cell_height);
@@ -877,11 +868,12 @@ impl Renderer {
         tgt: &Target,
         damage: &mut Vec<DamageRect>,
     ) {
+        // Text that moves placeholders also moves the images relative to them
+        let images_changed = self.collect_frame_images(t);
+        self.indexed = t.indexed_colors();
         /* The flash overlay is baked into the frame, and the next frame
          * copies this one, so both the flash and the frame after it redraw
          * everything. */
-        self.collect_frame_images(t);
-        self.indexed = t.indexed_colors();
         let full = self.force_full
             || tgt.prev.is_null()
             || tgt.width != self.last_width
@@ -891,6 +883,7 @@ impl Renderer {
             || t.selection_changed
             || self.bell_on
             || self.last_bell_on
+            || images_changed
             || t.graphics.dirty; // images cover rows that aren't dirty
         if !full && tgt.prev != tgt.data.cast_const() {
             // SAFETY: the backend guarantees both hold stride * height bytes

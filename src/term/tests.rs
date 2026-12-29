@@ -1512,6 +1512,114 @@ mod gfx {
         );
     }
 
+    // Where the images are displayed: (image, row, column), by image.
+    fn shown(t: &Term) -> Vec<(u32, i32, i32)> {
+        let mut all: Vec<_> = t
+            .displayed_images()
+            .map(|p| (p.image_id, p.row, p.col))
+            .collect();
+        all.sort();
+        all
+    }
+
+    #[test]
+    fn relative_placements_follow_their_parent() {
+        let mut t = term(40, 10);
+        put(&mut t, 1, (1, 1), (5, 5), "p=1,C=1");
+        put(&mut t, 2, (1, 1), (0, 0), "p=1,P=1,Q=1,H=3,V=-2");
+        assert_eq!((t.cursor.row, t.cursor.col), (0, 0));
+        put(&mut t, 3, (1, 1), (0, 0), "P=2,H=-1,V=1");
+        assert_eq!(shown(&t), [(1, 5, 5), (2, 3, 8), (3, 4, 7)]);
+
+        t.feed(b"\x1b[10;1H\n");
+        assert_eq!(shown(&t), [(1, 4, 5), (2, 2, 8), (3, 3, 7)]);
+        // Replacing the parent moves the children along
+        t.feed(b"\x1b[8;11H");
+        send_apc(&mut t, "a=p,i=1,p=1,C=1", b"");
+        assert_eq!(shown(&t), [(1, 7, 10), (2, 5, 13), (3, 6, 12)]);
+        t.resize(40, 12);
+        assert_eq!(shown(&t).len(), 3);
+        // Positional deletes go by where the image is displayed
+        send_apc(&mut t, "a=d,d=p,x=1,y=1", b"");
+        assert_eq!(shown(&t).len(), 3);
+        let (_, row, col) = shown(&t)[2];
+        let del = format!("a=d,d=p,x={},y={}", col + 1, row + 1);
+        send_apc(&mut t, &del, b"");
+        assert_eq!(shown(&t).len(), 2);
+        assert!(has(&mut t, 3));
+
+        // They are displayed on the screen of their parent
+        t.feed(b"\x1b[?1049h");
+        assert_eq!(shown(&t), []);
+        send_apc(&mut t, "a=p,i=3,P=1,H=2147483647,V=-2147483648", b"");
+        assert_eq!(shown(&t), []);
+        t.feed(b"\x1b[?1049l");
+        assert_eq!(shown(&t).len(), 3);
+    }
+
+    #[test]
+    fn relative_placements_die_with_their_parent() {
+        for del in [
+            "\x1b_Ga=d,d=i,i=1\x1b\\",
+            "\x1b_Ga=t,f=8,s=1,v=1,i=1;AA==\x1b\\",
+        ] {
+            let mut t = term(40, 10);
+            put(&mut t, 1, (1, 1), (5, 5), "C=1");
+            put(&mut t, 2, (1, 1), (0, 0), "P=1");
+            put(&mut t, 3, (1, 1), (0, 0), "P=2");
+            put(&mut t, 4, (1, 1), (0, 0), "P=3");
+            put(&mut t, 4, (1, 1), (0, 0), "C=1");
+            put(&mut t, 5, (1, 1), (0, 0), "P=1");
+            send_apc(&mut t, "a=p,i=5,C=1", b"");
+            t.feed(del.as_bytes());
+            // Images are freed with their last placement
+            let left: Vec<u32> = (1..6).filter(|&i| has(&mut t, i)).collect();
+            assert_eq!(left, [1, 4, 5]);
+            assert_eq!(shown(&t), [(4, 0, 0), (5, 0, 0)]);
+        }
+        // Also when the parent leaves the scrollback
+        let mut t = term(10, 2);
+        t.normal = Grid::new(10, 2, 3);
+        put(&mut t, 1, (1, 1), (0, 0), "C=1");
+        put(&mut t, 2, (1, 1), (0, 0), "P=1,V=1");
+        t.feed(b"\n\n\n\n");
+        assert_eq!(shown(&t).len(), 2);
+        t.feed(b"\n");
+        assert_eq!(shown(&t), []);
+        assert!(has(&mut t, 1) && !has(&mut t, 2));
+    }
+
+    #[test]
+    fn relative_placement_errors() {
+        let mut t = term(40, 10);
+        let fails = |t: &mut Term, keys: &str, code: &str| {
+            let r = send_apc(t, keys, b"");
+            assert!(r.contains(&format!(";{code}:")), "{keys}: {r}");
+        };
+        for id in 1..=12 {
+            send_apc(&mut t, &format!("a=t,f=8,s=1,v=1,i={id}"), &[0]);
+        }
+        fails(&mut t, "a=p,i=1,p=1,P=99", "ENOPARENT");
+        fails(&mut t, "a=p,i=1,p=1,P=2", "ENOPARENT"); // has no placements
+        assert_eq!(shown(&t), []);
+        send_apc(&mut t, "a=p,i=1,p=1,C=1", b"");
+        fails(&mut t, "a=p,i=2,p=1,P=1,Q=5", "ENOPARENT");
+        fails(&mut t, "a=p,i=2,p=1,P=1,U=1", "EINVAL");
+        fails(&mut t, "a=p,i=1,p=1,P=1,Q=1", "EINVAL");
+        for id in 2..=9 {
+            let r = send_apc(&mut t, &format!("a=p,i={id},p=1,P={},Q=1,H=1", id - 1), b"");
+            assert_eq!(r, ok_p(id, 1)); // 8 levels of parents
+        }
+        fails(&mut t, "a=p,i=10,p=1,P=9,Q=1", "ETOODEEP");
+        fails(&mut t, "a=p,i=1,p=1,P=3,Q=1", "ECYCLE");
+        // The children of a placement count too
+        send_apc(&mut t, "a=p,i=11,p=1,C=1", b"");
+        fails(&mut t, "a=p,i=1,p=1,P=11,Q=1", "ETOODEEP");
+        assert_eq!(shown(&t)[8], (9, 0, 8));
+        // A refused command leaves the placement it would have replaced alone
+        assert_eq!(shown(&t).len(), 10);
+    }
+
     #[test]
     fn placeholder_images_are_letterboxed() {
         let mut t = term(40, 20);
@@ -1873,8 +1981,8 @@ mod gfx {
         // Unimplemented actions and values are simply left out of the reply.
         assert_eq!(send_apc(&mut t, "a=q,i=33,e=f", b""), ok(33));
         assert_eq!(
-            send_apc(&mut t, "a=q,i=34,e=T,f=16,z=-1,N=1,P=1", b""),
-            "\x1b_Gi=34,e=T,f=16,N=1,z=-1;OK\x1b\\"
+            send_apc(&mut t, "a=q,i=34,e=T,f=16,z=-1,N=1,P=1,Q=2,H=-3,V=4", b""),
+            "\x1b_Gi=34,e=T,f=16,N=1,P=1,Q=2,z=-1,H=-3,V=4;OK\x1b\\"
         );
         assert_eq!(
             send_apc(&mut t, "a=q,i=35,e=d,d=f", b""),
@@ -1977,6 +2085,33 @@ mod placeholder {
     fn decode_at(t: &mut Term, col: usize) -> (PlaceholderCell, Cell) {
         let c = cell(t, 0, col);
         (decode(&t.composed, c.cp), c)
+    }
+
+    #[test]
+    fn placeholders_can_be_parents() {
+        let shown = |t: &Term| -> Vec<_> { t.displayed_images().map(|p| (p.row, p.col)).collect() };
+        let print = |t: &mut Term, at: &str| {
+            t.feed(format!("\x1b[{at}H\x1b[38;5;1m").as_bytes());
+            feed_placeholder(t, [0x305, 0x305, 0]);
+            t.feed(b"\x1b[m");
+        };
+        let mut t = term(20, 5);
+        t.feed(b"\x1b_Ga=T,U=1,f=8,s=1,v=1,i=1,c=1,r=1;AA==\x1b\\");
+        t.feed(b"\x1b_Ga=T,f=8,s=1,v=1,i=2,P=1,H=2,V=1;AA==\x1b\\");
+        assert_eq!(shown(&t), []);
+        print(&mut t, "3;6");
+        assert_eq!(shown(&t), [(3, 7)]);
+        print(&mut t, "2;9"); // the smallest row and column, each on its own
+        assert_eq!(shown(&t), [(2, 7)]);
+        t.feed(b"\x1b[5;1H\n\n\n");
+        assert_eq!(shown(&t), [(-1, 7)]);
+        t.feed(b"\x1b_Ga=d,d=y,y=1\x1b\\");
+        assert_eq!(shown(&t).len(), 1);
+        t.feed(b"\x1b[3J");
+        assert_eq!(shown(&t), []);
+        assert!(t.graphics.find(2).is_some()); // waits for new placeholders
+        t.feed(b"\x1b[2J");
+        assert!(t.graphics.find(1).is_some() && t.graphics.find(2).is_none());
     }
 
     // U+0305/U+030D/U+030E are the spec's own worked-example diacritics for 0/1/2

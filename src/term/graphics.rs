@@ -7,8 +7,12 @@
 //! screens. Text never affects a non-virtual placement: only scrolling, resizing,
 //! `ESC[2J`, a reset and `a=d` do. `placement_id` is the client's `p=` key
 //! (0 = none) and is only unique per image.
+//!
+//! A relative placement (`P=`) has a parent instead of a position. Its own `row`
+//! and `col` are only where it was created; `Store::locate()` finds where it is.
 use super::Term;
-use super::grid::{Grid, GridPoint};
+use super::grid::{Cell, Grid, GridPoint, color};
+use super::kitty_placeholder;
 use crate::core::base64;
 use crate::log_dbg;
 use std::collections::{HashMap, HashSet};
@@ -65,6 +69,9 @@ pub struct Placement {
     pub z: i32, // stacking order: < 0 under text, < Z_UNDER_BG under non-default backgrounds
     moved_left: i32, // columns, to keep it in view on a narrower screen
     placed: Placed,
+    uid: u64,           // creation order; kept when the client replaces the placement
+    parent: u64,        // uid of the parent, 0 if none
+    offset: (i32, i32), // 'H=' and 'V=': columns and rows from the parent
 }
 
 // The size keys of a placement and the cell size they were given for.
@@ -80,10 +87,21 @@ struct Placed {
 // No real placement is larger, and the pixel sizes below can't overflow.
 const MAX_CELLS: i32 = 10_000;
 
+// Longest chain of parents a relative placement can have.
+const MAX_PARENTS: usize = 8;
+
+/// The top left cell of the placeholders showing each virtual placement, by uid.
+pub type Origins = HashMap<u64, (i32, i32)>;
+
 impl Placement {
     /// Displayed on the normal (`false`) or the alternate screen (`true`).
     pub fn is_on(&self, alt: bool) -> bool {
         self.non_virtual && self.alt == alt
+    }
+
+    // On that screen with a position of its own, which scrolling and resizing change.
+    fn is_root_on(&self, alt: bool) -> bool {
+        self.is_on(alt) && self.parent == 0
     }
 
     /// Live row below the last row not clipped.
@@ -197,8 +215,11 @@ struct Cmd {
     h: u32,
     cell_x: u32, // 'X=' 'Y=': pixel offset within the first cell
     cell_y: u32,
-    sampling: u32, // 'k='
-    no_move: bool, // 'C=1'
+    sampling: u32,  // 'k='
+    no_move: bool,  // 'C=1'
+    parent_id: u32, // 'P=' 'Q=': image and placement id of the parent
+    parent_placement_id: u32,
+    offset: (i32, i32), // 'H=' 'V='
 }
 
 impl Default for Cmd {
@@ -233,6 +254,9 @@ impl Default for Cmd {
             cell_y: 0,
             sampling: 0,
             no_move: false,
+            parent_id: 0,
+            parent_placement_id: 0,
+            offset: (0, 0),
         }
     }
 }
@@ -265,6 +289,7 @@ pub struct Store {
     // Internally-allocated image ids (sixel, anonymous), walking down from u32::MAX
     next_internal_id: u32,
     next_seq: u64,
+    last_uid: u64,
     last_image_id: u32, // most recently stored image, for a=p without i=/I=
 }
 
@@ -279,6 +304,7 @@ impl Default for Store {
             chunk: None,
             next_internal_id: u32::MAX,
             next_seq: 0,
+            last_uid: 0,
             last_image_id: 0,
         }
     }
@@ -346,6 +372,7 @@ impl Store {
         if let Some(img) = self.images.remove(&id) {
             self.total_bytes -= img.pixels.len();
             self.placements.retain(|p| p.image_id != id);
+            self.drop_orphans();
             self.dirty = true;
         }
     }
@@ -408,15 +435,118 @@ impl Store {
         id
     }
 
-    // Adds a placement, replacing the one with the same ids. Those without a
-    // `p=` key never replace each other, except virtual ones.
-    fn place(&mut self, new: Placement) {
-        self.placements.retain(|p| {
-            (p.image_id, p.placement_id) != (new.image_id, new.placement_id)
-                || (new.placement_id == 0 && (p.non_virtual || new.non_virtual))
-        });
-        self.placements.push(new);
+    // The placement a new one replaces: the one with the same ids. Those without
+    // a `p=` key never replace each other, except virtual ones.
+    fn replaced_by(&self, new: &Placement) -> Option<usize> {
+        self.placements.iter().position(|p| {
+            (p.image_id, p.placement_id) == (new.image_id, new.placement_id)
+                && (new.placement_id != 0 || !(p.non_virtual || new.non_virtual))
+        })
+    }
+
+    // Adds a placement, or replaces one, which keeps its children.
+    fn place(&mut self, mut new: Placement) {
+        if let Some(i) = self.replaced_by(&new) {
+            new.uid = self.placements[i].uid;
+            self.placements[i] = new;
+        } else {
+            self.last_uid += 1;
+            new.uid = self.last_uid;
+            self.placements.push(new);
+        }
         self.dirty = true;
+    }
+
+    // ---- relative placements ----
+
+    fn by_uid(&self, uid: u64) -> Option<&Placement> {
+        self.placements.iter().find(|p| uid != 0 && p.uid == uid)
+    }
+
+    // The placement `uid`, its parent, and so on. Ends, as `find_parent()`
+    // refuses cycles.
+    fn chain(&self, uid: u64) -> impl Iterator<Item = &Placement> {
+        std::iter::successors(self.by_uid(uid), |p| self.by_uid(p.parent))
+    }
+
+    // The uid of the parent a command names for the placement `new`.
+    fn find_parent(&self, new: &Placement, c: &Cmd) -> Result<u64, GfxError> {
+        let pid = c.parent_placement_id;
+        // The oldest one if there is no 'Q=' key
+        let parent = self
+            .placements
+            .iter()
+            .find(|p| p.image_id == c.parent_id && (pid == 0 || p.placement_id == pid))
+            .ok_or(("ENOPARENT", "no such parent placement"))?
+            .uid;
+        let mut below = 0; // levels of children that come along
+        if let Some(i) = self.replaced_by(new) {
+            let uid = self.placements[i].uid;
+            if parent == uid {
+                return Err(("EINVAL", "a placement cannot be its own parent"));
+            }
+            if self.chain(parent).any(|p| p.uid == uid) {
+                return Err(("ECYCLE", "the parent is relative to this placement"));
+            }
+            let depth = |p: &Placement| self.chain(p.uid).position(|a| a.uid == uid);
+            below = self.placements.iter().filter_map(depth).max().unwrap_or(0);
+        }
+        if self.chain(parent).count() + below > MAX_PARENTS {
+            return Err(("ETOODEEP", "too many levels of parents"));
+        }
+        Ok(parent)
+    }
+
+    // Drops placements whose parent is gone, and images that thereby lose
+    // their last one.
+    fn drop_orphans(&mut self) {
+        while self.placements.iter().any(|p| p.parent != 0) {
+            let uids: HashSet<u64> = self.placements.iter().map(|p| p.uid).collect();
+            let gone: Vec<_> = self
+                .placements
+                .extract_if(.., |p| p.parent != 0 && !uids.contains(&p.parent))
+                .collect();
+            if gone.is_empty() {
+                break;
+            }
+            for p in gone {
+                if !self.image_has_placements(p.image_id) {
+                    self.remove(p.image_id);
+                }
+            }
+        }
+    }
+
+    /// `p` with the position it is displayed at, following its parents. `None`
+    /// if that depends on placeholders and there are none.
+    pub fn locate(&self, p: &Placement, origins: &Origins) -> Option<Placement> {
+        let mut at = *p;
+        if p.parent == 0 {
+            return Some(at);
+        }
+        let (mut col, mut row) = p.offset;
+        for a in self.chain(p.parent) {
+            if a.parent != 0 {
+                (col, row) = (col + a.offset.0, row + a.offset.1);
+                continue;
+            }
+            let (root_row, root_col) = if a.non_virtual {
+                at.alt = a.alt;
+                (a.row - a.clip.0, a.col)
+            } else {
+                *origins.get(&a.uid)?
+            };
+            (at.row, at.col) = (root_row + row, root_col + col);
+        }
+        Some(at)
+    }
+
+    /// The virtual placement a placeholder cell shows a part of. `msb` is the
+    /// highest byte of the image id.
+    pub fn placeholder_placement(&self, c: &Cell, msb: i32) -> Option<&Placement> {
+        let image_id = color::value(c.fg) | ((msb as u32 & 0xff) << 24);
+        self.placement_get(image_id, color::value(c.ul))
+            .or_else(|| self.placement_get_any(image_id))
     }
 
     // Drops the placements `keep` returns false for, and images that thereby
@@ -430,7 +560,11 @@ impl Store {
             }
             keep
         });
-        self.dirty |= !dropped.is_empty();
+        if dropped.is_empty() {
+            return;
+        }
+        self.dirty = true;
+        self.drop_orphans();
         for id in dropped {
             let anonymous = self.images.get(&id).is_some_and(|i| i.anonymous);
             if (free_images || anonymous) && !self.image_has_placements(id) {
@@ -439,8 +573,16 @@ impl Store {
         }
     }
 
-    pub(super) fn delete(&mut self, free_images: bool, hit: impl Fn(&Placement) -> bool) {
-        self.retain(free_images, |p| !hit(p));
+    // Deletes the placements `hit` returns true for, given where they are displayed.
+    fn delete(&mut self, free_images: bool, origins: &Origins, hit: impl Fn(&Placement) -> bool) {
+        let hits: HashSet<u64> = self
+            .placements
+            .iter()
+            // Not displayed: goes by where it was created, as in kitty
+            .filter(|p| hit(&self.locate(p, origins).unwrap_or(**p)))
+            .map(|p| p.uid)
+            .collect();
+        self.retain(free_images, |p| !hits.contains(&p.uid));
     }
 
     /// Moves the placements of a screen by `n` rows, down if positive. With
@@ -448,7 +590,7 @@ impl Store {
     /// them. `oldest` is the first live row the screen still has.
     pub(super) fn scroll(&mut self, alt: bool, margins: Option<(i32, i32)>, n: i32, oldest: i32) {
         let moves = |p: &Placement| {
-            p.is_on(alt)
+            p.is_root_on(alt)
                 && match margins {
                     Some((top, bottom)) => p.row >= top && p.bottom() <= bottom + 1,
                     None => n < 0 || p.bottom() > 0, // scrolling down leaves the history alone
@@ -479,7 +621,7 @@ impl Store {
     pub(super) fn positions(&self, alt: bool) -> Vec<GridPoint> {
         self.placements
             .iter()
-            .filter(|p| p.is_on(alt))
+            .filter(|p| p.is_root_on(alt))
             .map(|p| GridPoint {
                 row: p.row,
                 col: p.col + p.moved_left,
@@ -497,7 +639,7 @@ impl Store {
         old_cols: i32,
         grid: &Grid,
     ) {
-        let on_screen = self.placements.iter_mut().filter(|p| p.is_on(alt));
+        let on_screen = self.placements.iter_mut().filter(|p| p.is_root_on(alt));
         for (p, pt) in on_screen.zip(points) {
             let was_moved = p.moved_left > 0;
             let was_whole = was_moved || p.col + p.cols <= old_cols;
@@ -511,8 +653,8 @@ impl Store {
             self.dirty = true;
         }
         if !alt {
-            self.delete(false, |p| {
-                p.is_on(false) && p.bottom() <= -grid.scrollback_used
+            self.retain(false, |p| {
+                !p.is_root_on(false) || p.bottom() > -grid.scrollback_used
             });
         }
     }
@@ -607,7 +749,11 @@ fn parse_control(data: &[u8], c: &mut Cmd) {
             b'p' => c.placement_id = n,
             b'N' => c.hints = n,
             b'z' => c.z = parse_int(val),
-            _ => {} // relative placement and animation keys: unsupported
+            b'P' => c.parent_id = n,
+            b'Q' => c.parent_placement_id = n,
+            b'H' => c.offset.0 = parse_int(val).clamp(-MAX_CELLS, MAX_CELLS),
+            b'V' => c.offset.1 = parse_int(val).clamp(-MAX_CELLS, MAX_CELLS),
+            _ => {} // animation keys: unsupported
         }
         i = if vend < data.len() { vend + 1 } else { vend };
     }
@@ -735,6 +881,8 @@ fn slice_data(mut buf: Vec<u8>, offset: usize, size: usize) -> Option<Vec<u8>> {
     buf.truncate(take);
     Some(buf)
 }
+
+type GfxError = (&'static str, &'static str); // code, message
 
 enum DecodeErr {
     Msg(&'static str, &'static str), // code, message
@@ -942,19 +1090,27 @@ impl Term {
                 y: offset(c.cell_y, cell.1),
                 cell,
             },
+            uid: 0,
+            parent: 0,
+            offset: c.offset,
         };
         p.fit(cell);
         Some(p)
     }
 
-    // Creates the placement. Unless it is virtual or C=1 is given, the cursor
-    // moves as printed text would move it: to the last row, scrolling as
-    // needed, and one column past the right edge.
-    fn place(&mut self, image_id: u32, c: &Cmd) {
+    // Creates the placement. Unless it is virtual or relative, or C=1 is given,
+    // the cursor moves as printed text would move it: to the last row,
+    // scrolling as needed, and one column past the right edge.
+    fn place(&mut self, image_id: u32, c: &Cmd) -> Result<(), GfxError> {
         let Some(mut p) = self.placement_for(image_id, c) else {
-            return;
+            return Ok(());
         };
-        if p.non_virtual && !c.no_move {
+        if c.parent_id != 0 {
+            if c.virtual_placement {
+                return Err(("EINVAL", "a virtual placement cannot have a parent"));
+            }
+            p.parent = self.graphics.find_parent(&p, c)?;
+        } else if p.non_virtual && !c.no_move {
             let (top, bottom) = (self.scroll_top, self.scroll_bottom);
             let in_margins = (top..=bottom).contains(&p.row);
             for _ in 1..p.rows {
@@ -969,12 +1125,71 @@ impl Term {
             self.cursor_dirty = true;
         }
         self.graphics.place(p);
+        Ok(())
+    }
+
+    // Where the placeholders of virtual placements that are parents are.
+    // ponytail: scans the scrollback every frame while there are any; cache it if that gets slow
+    fn placeholder_origins(&self) -> Origins {
+        let g = &self.graphics;
+        let mut origins = Origins::new();
+        let is_parent = |v: &Placement| g.placements.iter().any(|p| p.parent == v.uid);
+        let parents: HashSet<u64> = g
+            .placements
+            .iter()
+            .filter(|p| !p.non_virtual && is_parent(p))
+            .map(|p| p.uid)
+            .collect();
+        if parents.is_empty() {
+            return origins;
+        }
+        let grid = self.grid_ref();
+        let mut run = kitty_placeholder::Run::default();
+        for r in -grid.scrollback_used..self.rows {
+            let row = grid.row_ref(r);
+            for (col, c) in (0..).zip(row.cells.as_deref().unwrap_or(&[])) {
+                let pc = kitty_placeholder::decode(&self.composed, c.cp);
+                if !pc.is_placeholder {
+                    run = Default::default();
+                    continue;
+                }
+                let shown = kitty_placeholder::resolve(&mut run, &pc, c.fg, c.ul)
+                    .and_then(|(.., msb)| g.placeholder_placement(c, msb))
+                    .filter(|p| parents.contains(&p.uid));
+                if let Some(p) = shown {
+                    let at = origins.entry(p.uid).or_insert((r, col));
+                    *at = (at.0.min(r), at.1.min(col));
+                }
+            }
+            if !row.wrapped {
+                run = Default::default();
+            }
+        }
+        origins
+    }
+
+    /// The non-virtual placements of the active screen, where they are displayed.
+    pub fn displayed_images(&self) -> impl Iterator<Item = Placement> {
+        let origins = self.placeholder_origins();
+        self.graphics
+            .placements
+            .iter()
+            .filter(|p| p.non_virtual)
+            .filter_map(move |p| self.graphics.locate(p, &origins))
+            .filter(|p| p.is_on(self.modes.alt_screen))
+    }
+
+    /// Deletes the placements `hit` returns true for, and images that lose
+    /// their last one.
+    pub(super) fn delete_images(&mut self, hit: impl Fn(&Placement) -> bool) {
+        let origins = self.placeholder_origins();
+        self.graphics.delete(true, &origins, hit);
     }
 
     /// Shows an RGBA image decoded from something else than a kitty command (sixel).
     pub(super) fn show_image(&mut self, rgba: Vec<u8>, width: i32, height: i32) {
         let id = self.graphics.store_insert(rgba, width, height);
-        self.place(id, &Cmd::default());
+        let _ = self.place(id, &Cmd::default()); // only fails for relative placements
     }
 
     // ---- commands ----
@@ -989,9 +1204,10 @@ impl Term {
         let y = c.y.clamp(1, i32::MAX as u32) as i32 - 1;
         let cur = self.cursor;
         let rows = self.rows;
+        let origins = &self.placeholder_origins();
         let g = &mut self.graphics;
         match d.to_ascii_lowercase() {
-            b'a' => g.delete(upper, |p| p.is_on(alt) && p.bottom() > 0),
+            b'a' => g.delete(upper, origins, |p| p.is_on(alt) && p.bottom() > 0),
             k @ (b'i' | b'n') => {
                 let img = if k == b'i' {
                     g.images.contains_key(&c.id).then_some(c.id)
@@ -1002,7 +1218,7 @@ impl Term {
                 };
                 let Some(id) = img else { return };
                 let pid = c.placement_id;
-                g.delete(upper, |p| {
+                g.delete(upper, origins, |p| {
                     p.image_id == id && (pid == 0 || p.placement_id == pid)
                 });
                 if upper && pid == 0 {
@@ -1016,27 +1232,27 @@ impl Term {
                     .filter(|i| !i.anonymous && (c.x..=c.y).contains(&i.id))
                     .map(|i| i.id)
                     .collect();
-                g.delete(false, |p| ids.contains(&p.image_id));
+                g.delete(false, origins, |p| ids.contains(&p.image_id));
                 if upper {
                     for id in ids {
                         g.remove(id);
                     }
                 }
             }
-            b'z' => g.delete(upper, |p| p.is_on(alt) && p.z == c.z),
-            b'c' => g.delete(upper, |p| {
+            b'z' => g.delete(upper, origins, |p| p.is_on(alt) && p.z == c.z),
+            b'c' => g.delete(upper, origins, |p| {
                 p.is_on(alt) && p.covers_row(cur.row) && p.covers_col(cur.col)
             }),
-            b'p' => g.delete(upper, |p| {
+            b'p' => g.delete(upper, origins, |p| {
                 p.is_on(alt) && p.covers_row(y) && p.covers_col(x)
             }),
-            b'q' => g.delete(upper, |p| {
+            b'q' => g.delete(upper, origins, |p| {
                 p.is_on(alt) && p.covers_row(y) && p.covers_col(x) && p.z == c.z
             }),
-            b'x' => g.delete(upper, |p| {
+            b'x' => g.delete(upper, origins, |p| {
                 p.is_on(alt) && p.covers_col(x) && p.row < rows && p.bottom() > 0
             }),
-            b'y' => g.delete(upper, |p| p.is_on(alt) && p.covers_row(y)),
+            b'y' => g.delete(upper, origins, |p| p.is_on(alt) && p.covers_row(y)),
             _ => self.gfx_err(c, "EINVAL", "unsupported delete target"),
         }
     }
@@ -1051,8 +1267,14 @@ impl Term {
         if c.id == 0 && c.have_number {
             rc.id = image_id;
         }
-        self.place(image_id, c);
-        self.gfx_ok(&rc);
+        self.place_and_reply(image_id, c, &rc);
+    }
+
+    fn place_and_reply(&mut self, image_id: u32, c: &Cmd, reply_to: &Cmd) {
+        match self.place(image_id, c) {
+            Ok(()) => self.gfx_ok(reply_to),
+            Err((code, msg)) => self.gfx_err(reply_to, code, msg),
+        }
     }
 
     fn handle_transmit(&mut self, c: &Cmd, payload: &[u8]) {
@@ -1130,14 +1352,14 @@ impl Term {
             anonymous: c.id == 0 && !c.have_number,
         });
 
-        // A plain a=t transmit must not touch the screen or cursor
-        if c.virtual_placement || c.action == b'T' {
-            self.place(id, c);
-        }
-
         let mut rc = c.clone();
         rc.id = if c.id != 0 || c.have_number { id } else { 0 };
-        self.gfx_ok(&rc);
+        // A plain a=t transmit must not touch the screen or cursor
+        if c.virtual_placement || c.action == b'T' {
+            self.place_and_reply(id, c, &rc);
+        } else {
+            self.gfx_ok(&rc);
+        }
     }
 
     // a=q with e=<action>: echoes the keys supported for that action. An action
@@ -1180,10 +1402,14 @@ impl Term {
                 ('k', c.sampling),
                 ('C', c.no_move as u32),
                 ('U', c.virtual_placement as u32),
+                ('P', c.parent_id),
+                ('Q', c.parent_placement_id),
             ] {
                 feature_uint(&mut r, k, v);
             }
             feature_int(&mut r, 'z', c.z);
+            feature_int(&mut r, 'H', c.offset.0);
+            feature_int(&mut r, 'V', c.offset.1);
         }
         if c.report == b'd' {
             if c.del != 0 && b"AiInNcCpPqQrRxXyYzZ".contains(&c.del) {

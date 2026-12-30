@@ -46,12 +46,8 @@ pub mod kitty_kbd {
     pub const REPORT_ALL: u8 = 1 << 3;
     pub const REPORT_ASSOCIATED: u8 = 1 << 4;
     pub const REPORT_SERIAL: u8 = 1 << 5;
-    pub const SUPPORTED: u8 = DISAMBIGUATE
-        | REPORT_EVENT
-        | REPORT_ALTERNATE
-        | REPORT_ALL
-        | REPORT_ASSOCIATED
-        | REPORT_SERIAL;
+    pub const SUPPORTED: u8 =
+        DISAMBIGUATE | REPORT_EVENT | REPORT_ALTERNATE | REPORT_ALL | REPORT_ASSOCIATED | REPORT_SERIAL;
 }
 
 #[repr(C)]
@@ -68,15 +64,7 @@ pub struct Cell {
 const _: () = assert!(size_of::<Cell>() == 20, "Cell must be 20 bytes");
 
 impl Cell {
-    pub const BLANK: Cell = Cell {
-        cp: 0,
-        fg: 0,
-        bg: 0,
-        ul: 0,
-        attrs: 0,
-        tile_row: 0,
-        tile_col: 0,
-    };
+    pub const BLANK: Cell = Cell { cp: 0, fg: 0, bg: 0, ul: 0, attrs: 0, tile_row: 0, tile_col: 0 };
 
     /// Handle of the link a cell carries, 0 for none.
     pub fn link(&self) -> u16 {
@@ -142,12 +130,7 @@ impl Row {
 
     // Index of the last non-blank cell, plus one
     fn used(&self, cols: usize) -> usize {
-        self.cells.as_ref().map_or(0, |c| {
-            c[..cols]
-                .iter()
-                .rposition(|c| *c != Cell::BLANK)
-                .map_or(0, |i| i + 1)
-        })
+        self.cells.as_ref().map_or(0, |c| c[..cols].iter().rposition(|c| *c != Cell::BLANK).map_or(0, |i| i + 1))
     }
 
     fn has_text(&self, cols: usize) -> bool {
@@ -156,11 +139,7 @@ impl Row {
 
     // Cells plus overflow length, or the used length without overflow
     fn content_len(&self, old_cols: usize) -> usize {
-        if self.overflow.is_some() {
-            old_cols + self.overflow_len()
-        } else {
-            self.used(old_cols)
-        }
+        if self.overflow.is_some() { old_cols + self.overflow_len() } else { self.used(old_cols) }
     }
 }
 
@@ -195,13 +174,7 @@ pub struct Grid {
 impl Grid {
     pub fn new(cols: i32, rows: i32, scrollback: i32) -> Self {
         let num_lines = rows + scrollback;
-        Grid {
-            cols,
-            rows,
-            num_lines,
-            lines: (0..num_lines).map(|_| Row::default()).collect(),
-            ..Default::default()
-        }
+        Grid { cols, rows, num_lines, lines: (0..num_lines).map(|_| Row::default()).collect(), ..Default::default() }
     }
 
     fn idx(&self, r: i32) -> usize {
@@ -308,14 +281,7 @@ impl Grid {
     /// dropped. `points[0]` (the cursor) stays on screen; every point is moved
     /// along with its text. So are `images`, the top left cells of images, but
     /// these may lie outside the grid, before and after.
-    pub fn resize(
-        &mut self,
-        cols: i32,
-        rows: i32,
-        reflow: bool,
-        points: &mut [GridPoint],
-        images: &mut [GridPoint],
-    ) {
+    pub fn resize(&mut self, cols: i32, rows: i32, reflow: bool, points: &mut [GridPoint], images: &mut [GridPoint]) {
         let n = points.len().min(MAX_POINTS);
         let points = &mut points[..n];
         // both paths rebuild the grid; keyboard mode isn't screen content
@@ -329,13 +295,7 @@ impl Grid {
         self.mark_all_dirty();
     }
 
-    fn resize_truncate(
-        &mut self,
-        cols: i32,
-        rows: i32,
-        points: &mut [GridPoint],
-        images: &mut [GridPoint],
-    ) {
+    fn resize_truncate(&mut self, cols: i32, rows: i32, points: &mut [GridPoint], images: &mut [GridPoint]) {
         // Keep the cursor line on screen: drop lines from the top if needed
         let skip = match points.first() {
             Some(p) if p.row >= rows => p.row - rows + 1,
@@ -358,11 +318,7 @@ impl Grid {
                 dst[ucols - 1] = Cell::BLANK;
             }
             let wrapped = src.wrapped && cols >= self.cols;
-            ng.lines[r as usize] = Row {
-                cells: Some(dst),
-                wrapped,
-                ..Default::default()
-            };
+            ng.lines[r as usize] = Row { cells: Some(dst), wrapped, ..Default::default() };
         }
 
         *self = ng;
@@ -372,21 +328,12 @@ impl Grid {
         clamp_points(points, cols, rows);
     }
 
-    fn resize_reflow(
-        &mut self,
-        cols: i32,
-        rows: i32,
-        points: &mut [GridPoint],
-        images: &mut [GridPoint],
-    ) {
+    fn resize_reflow(&mut self, cols: i32, rows: i32, points: &mut [GridPoint], images: &mut [GridPoint]) {
         let old_cols = self.cols as usize;
         let ucols = cols as usize;
         let mut out: Vec<Row> = Vec::new();
         let new_row = |out: &mut Vec<Row>| {
-            out.push(Row {
-                cells: Some(Row::alloc(ucols)),
-                ..Default::default()
-            });
+            out.push(Row { cells: Some(Row::alloc(ucols)), ..Default::default() });
             out.len() - 1
         };
         let mut out_pt = [GridPoint::default(); MAX_POINTS];
@@ -394,17 +341,9 @@ impl Grid {
 
         // Images below all text keep their distance from the last row of it
         let first = -self.scrollback_used;
-        let last_text = (first..self.rows)
-            .rev()
-            .find(|&r| self.row_ref(r).has_text(old_cols))
-            .unwrap_or(first - 1);
-        let mut out_img: Vec<GridPoint> = images
-            .iter()
-            .map(|im| GridPoint {
-                row: im.row - first,
-                col: im.col,
-            })
-            .collect();
+        let last_text = (first..self.rows).rev().find(|&r| self.row_ref(r).has_text(old_cols)).unwrap_or(first - 1);
+        let mut out_img: Vec<GridPoint> =
+            images.iter().map(|im| GridPoint { row: im.row - first, col: im.col }).collect();
         // image, cell of the line it follows, columns right of that cell
         let mut follow: Vec<(usize, usize, i32)> = Vec::new();
 
@@ -424,10 +363,7 @@ impl Grid {
                 clip_row(&mut out[di], self.row_ref(r), old_cols, ucols);
                 for (p, pt) in points.iter().enumerate() {
                     if pt.row == r {
-                        out_pt[p] = GridPoint {
-                            row: di as i32,
-                            col: pt.col.min(cols - 1),
-                        };
+                        out_pt[p] = GridPoint { row: di as i32, col: pt.col.min(cols - 1) };
                         found[p] = true;
                     }
                 }
@@ -472,20 +408,11 @@ impl Grid {
                 let src = self.row_ref(k);
                 let sc = i - (k - r) as usize * old_cols;
                 let src_len = if k == e { last_len } else { old_cols };
-                let mut c = if sc < src_len {
-                    src.src_cell(old_cols, sc)
-                } else {
-                    Cell::BLANK
-                };
+                let mut c = if sc < src_len { src.src_cell(old_cols, sc) } else { Cell::BLANK };
                 if c.cp == CELL_SPACER {
                     continue; // placed together with its head
                 }
-                let mut w = if sc + 1 < src_len && src.src_cell(old_cols, sc + 1).cp == CELL_SPACER
-                {
-                    2
-                } else {
-                    1
-                };
+                let mut w = if sc + 1 < src_len && src.src_cell(old_cols, sc + 1).cp == CELL_SPACER { 2 } else { 1 };
                 if w > ucols {
                     c = Cell::BLANK;
                     w = 1;
@@ -498,36 +425,24 @@ impl Grid {
                 let cells = out[di].cells();
                 cells[col] = c;
                 if w == 2 {
-                    cells[col + 1] = Cell {
-                        cp: CELL_SPACER,
-                        ..c
-                    };
+                    cells[col + 1] = Cell { cp: CELL_SPACER, ..c };
                 }
                 for p in 0..points.len() {
                     if offs[p] >= i as i64 && offs[p] < (i + w) as i64 {
-                        out_pt[p] = GridPoint {
-                            row: di as i32,
-                            col: (col as i64 + offs[p] - i as i64) as i32,
-                        };
+                        out_pt[p] = GridPoint { row: di as i32, col: (col as i64 + offs[p] - i as i64) as i32 };
                         found[p] = true;
                     }
                 }
                 for &(n, cell, past) in &follow {
                     if (i..i + w).contains(&cell) {
-                        out_img[n] = GridPoint {
-                            row: di as i32,
-                            col: (col + cell - i) as i32 + past,
-                        };
+                        out_img[n] = GridPoint { row: di as i32, col: (col + cell - i) as i32 + past };
                     }
                 }
                 col += w;
             }
             for p in 0..points.len() {
                 if offs[p] >= 0 && !found[p] {
-                    out_pt[p] = GridPoint {
-                        row: di as i32,
-                        col: (col as i32).min(cols - 1),
-                    };
+                    out_pt[p] = GridPoint { row: di as i32, col: (col as i32).min(cols - 1) };
                     found[p] = true;
                 }
             }
@@ -535,16 +450,10 @@ impl Grid {
         }
 
         // Drop trailing blank rows below the content and the tracked points
-        let mut keep = out
-            .iter()
-            .rposition(|row| row.has_text(ucols))
-            .map_or(0, |i| i as i32 + 1);
+        let mut keep = out.iter().rposition(|row| row.has_text(ucols)).map_or(0, |i| i as i32 + 1);
         for (im, o) in images.iter().zip(&mut out_img) {
             if im.row > last_text {
-                *o = GridPoint {
-                    row: keep - 1 + im.row - last_text,
-                    col: im.col,
-                };
+                *o = GridPoint { row: keep - 1 + im.row - last_text, col: im.col };
             }
         }
         for p in 0..points.len() {
@@ -573,17 +482,11 @@ impl Grid {
 
         *self = ng;
         for (im, o) in images.iter_mut().zip(out_img) {
-            *im = GridPoint {
-                row: o.row - top,
-                ..o
-            };
+            *im = GridPoint { row: o.row - top, ..o };
         }
         for p in 0..points.len() {
             if found[p] {
-                points[p] = GridPoint {
-                    row: out_pt[p].row - top,
-                    col: out_pt[p].col,
-                };
+                points[p] = GridPoint { row: out_pt[p].row - top, col: out_pt[p].col };
             }
         }
         clamp_points(points, cols, rows);

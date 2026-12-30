@@ -13,12 +13,7 @@ pub enum Style {
     BoldItalic,
 }
 
-const STYLE_ATTRS: [&str; 4] = [
-    "",
-    "weight=bold",
-    "slant=italic",
-    "weight=bold:slant=italic",
-];
+const STYLE_ATTRS: [&str; 4] = ["", "weight=bold", "slant=italic", "weight=bold:slant=italic"];
 
 pub fn init() -> bool {
     // SAFETY: plain library init
@@ -47,11 +42,8 @@ pub struct Fonts {
 
 fn load_face(name: &CStr, dpi: i32, style: Style) -> *mut fcft_font {
     let extra = STYLE_ATTRS[style as usize];
-    let attrs = CString::new(format!(
-        "dpi={dpi}{}{extra}",
-        if extra.is_empty() { "" } else { ":" }
-    ))
-    .unwrap_or_default();
+    let attrs =
+        CString::new(format!("dpi={dpi}{}{extra}", if extra.is_empty() { "" } else { ":" })).unwrap_or_default();
     let names = [name.as_ptr()];
     // SAFETY: names and attrs outlive the call
     unsafe { fcft_from_name(1, names.as_ptr(), attrs.as_ptr()) }
@@ -85,12 +77,8 @@ impl Fonts {
         // SAFETY: regular is a live font; the glyph belongs to its cache
         let r = unsafe { &*regular };
         // Cell width from a typical glyph: max_advance is inflated by odd ones
-        let m =
-            unsafe { fcft_rasterize_char_utf32(regular, 'M' as u32, FCFT_SUBPIXEL_NONE).as_ref() };
-        f.cell_width = m
-            .map(|m| m.advance.x)
-            .filter(|&x| x > 0)
-            .unwrap_or(r.max_advance.x);
+        let m = unsafe { fcft_rasterize_char_utf32(regular, 'M' as u32, FCFT_SUBPIXEL_NONE).as_ref() };
+        f.cell_width = m.map(|m| m.advance.x).filter(|&x| x > 0).unwrap_or(r.max_advance.x);
         f.cell_height = r.height.max(r.ascent + r.descent);
         f.baseline = r.ascent;
         f.underline_thickness = r.underline.thickness.max(1);
@@ -103,11 +91,7 @@ impl Fonts {
             return None;
         }
         // SAFETY: fcft's name is NUL-terminated or NULL
-        let shown = if r.name.is_null() {
-            name.into()
-        } else {
-            unsafe { CStr::from_ptr(r.name) }.to_string_lossy()
-        };
+        let shown = if r.name.is_null() { name.into() } else { unsafe { CStr::from_ptr(r.name) }.to_string_lossy() };
         astralia::log_info!("font", "{shown}: cell {}x{}", f.cell_width, f.cell_height);
         Some(f)
     }
@@ -128,11 +112,7 @@ impl Fonts {
             self.face[i].set(face);
         }
         let face = self.face[i].get();
-        if face.is_null() {
-            self.face[0].get()
-        } else {
-            face
-        }
+        if face.is_null() { self.face[0].get() } else { face }
     }
 
     pub fn glyph(&self, cp: u32, style: Style) -> Option<&fcft_glyph> {
@@ -148,18 +128,9 @@ impl Fonts {
             if fcft_capabilities() & FCFT_CAPABILITY_GRAPHEME_SHAPING == 0 {
                 return None;
             }
-            let g = fcft_rasterize_grapheme_utf32(
-                self.face_for(style),
-                cps.len(),
-                cps.as_ptr(),
-                FCFT_SUBPIXEL_NONE,
-            )
-            .as_ref()?;
-            Some(
-                std::slice::from_raw_parts(g.glyphs, g.count)
-                    .iter()
-                    .map(|&p| &*p),
-            )
+            let g = fcft_rasterize_grapheme_utf32(self.face_for(style), cps.len(), cps.as_ptr(), FCFT_SUBPIXEL_NONE)
+                .as_ref()?;
+            Some(std::slice::from_raw_parts(g.glyphs, g.count).iter().map(|&p| &*p))
         }
     }
 }
@@ -179,9 +150,7 @@ pub fn pattern_size(pattern: &str, fallback: f64) -> f64 {
         .split(':')
         .find_map(|t| t.strip_prefix("size="))
         .and_then(|v| {
-            let end = v
-                .find(|c: char| !(c.is_ascii_digit() || c == '.'))
-                .unwrap_or(v.len());
+            let end = v.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(v.len());
             v[..end].parse::<f64>().ok()
         })
         .filter(|&v| v > 0.0)
@@ -208,10 +177,7 @@ mod tests {
         assert_eq!(pattern_size("monospace:size=15", 1.0), 15.0);
         assert_eq!(pattern_size("Fira Code:pixelsize=20", 12.0), 12.0);
         assert_eq!(pattern_size("monospace", 12.0), 12.0);
-        assert_eq!(
-            pattern_with_size("monospace:size=15:weight=bold", 16.0),
-            "monospace:weight=bold:size=16"
-        );
+        assert_eq!(pattern_with_size("monospace:size=15:weight=bold", 16.0), "monospace:weight=bold:size=16");
         assert_eq!(pattern_with_size("mono:pixelsize=20", 9.5), "mono:size=9.5");
         assert_eq!(pattern_with_size("", 10.0), "size=10");
     }

@@ -122,11 +122,7 @@ fn key_text(ev: &KeyEvent) -> &str {
         return "";
     }
     let s = std::str::from_utf8(&ev.utf8).unwrap_or("");
-    if s.chars().all(|c| is_printable_cp(c as u32)) {
-        s
-    } else {
-        ""
-    }
+    if s.chars().all(|c| is_printable_cp(c as u32)) { s } else { "" }
 }
 
 /// The main-block key a keypad key stands for while keys aren't disambiguated.
@@ -163,11 +159,7 @@ fn csi_key(ev: &KeyEvent, s: u32, mods: u8, flags: u8, out: &mut Vec<u8>) {
         KeyAction::Release => ":3",
         _ => "",
     };
-    let text = if flags & kitty_kbd::REPORT_ASSOCIATED != 0 {
-        key_text(ev)
-    } else {
-        ""
-    };
+    let text = if flags & kitty_kbd::REPORT_ASSOCIATED != 0 { key_text(ev) } else { "" };
     let serial = flags & kitty_kbd::REPORT_SERIAL != 0;
     let has_mods = mods != 0 || !event.is_empty();
     let has_fields = has_mods || !text.is_empty() || serial;
@@ -197,12 +189,7 @@ fn csi_key(ev: &KeyEvent, s: u32, mods: u8, flags: u8, out: &mut Vec<u8>) {
         let _ = write!(out, "{}{}", if i == 0 { ';' } else { ':' }, c as u32);
     }
     if serial {
-        let _ = write!(
-            out,
-            "{};{}",
-            if text.is_empty() { ";" } else { "" },
-            ev.serial
-        );
+        let _ = write!(out, "{};{}", if text.is_empty() { ";" } else { "" }, ev.serial);
     }
     out.push(info.map_or(b'u', |i| i.fin));
 }
@@ -237,9 +224,7 @@ fn legacy_key(ev: &KeyEvent, s: u32, mods: u8, t: &Term, out: &mut Vec<u8>) -> b
         sym::BACKSPACE => with_alt(out, mods, if ctrl { b"\x08" } else { b"\x7f" }),
         sym::TAB | sym::ISO_LEFT_TAB if mods & MOD_SHIFT != 0 => with_alt(out, mods, b"\x1b[Z"),
         sym::TAB => with_alt(out, mods, b"\t"),
-        sym::RETURN if ev.sym == sym::KP_ENTER && t.modes.app_keypad => {
-            out.extend_from_slice(b"\x1bOM")
-        }
+        sym::RETURN if ev.sym == sym::KP_ENTER && t.modes.app_keypad => out.extend_from_slice(b"\x1bOM"),
         sym::RETURN => with_alt(out, mods, b"\r"),
         sym::ESCAPE => with_alt(out, mods, b"\x1b"),
         _ if kitty_keys::lookup(s).is_some() && ev.utf8.is_empty() => return false,
@@ -283,11 +268,7 @@ pub fn encode(ev: &KeyEvent, t: &Term, out: &mut Vec<u8>) {
 
     let plain_mods = ev.mods & !MOD_LOCKS;
     let disambiguate = report_all || flags & kitty_kbd::DISAMBIGUATE != 0;
-    let s = if disambiguate {
-        ev.sym
-    } else {
-        without_keypad(ev.sym)
-    };
+    let s = if disambiguate { ev.sym } else { without_keypad(ev.sym) };
     // These keep their bytes, so `reset` can be typed after a crash
     if !report_all && plain_mods == 0 && matches!(s, sym::RETURN | sym::TAB | sym::BACKSPACE) {
         if !released {
@@ -300,11 +281,8 @@ pub fn encode(ev: &KeyEvent, t: &Term, out: &mut Vec<u8>) {
         return;
     }
     // Alternates and serials only add to a CSI form, they don't change its modifiers
-    let mods = if flags & !(kitty_kbd::REPORT_ALTERNATE | kitty_kbd::REPORT_SERIAL) == 0 {
-        plain_mods
-    } else {
-        ev.mods
-    };
+    let mods =
+        if flags & !(kitty_kbd::REPORT_ALTERNATE | kitty_kbd::REPORT_SERIAL) == 0 { plain_mods } else { ev.mods };
     csi_key(ev, s, mods, flags, out);
 }
 
@@ -317,14 +295,7 @@ fn mouse_mod_bits(mods: u8) -> u32 {
 fn x10(out: &mut Vec<u8>, cb: u32, col: i32, row: i32) {
     let cx = (col + 1).min(223) as u32;
     let cy = (row + 1).min(223) as u32;
-    out.extend_from_slice(&[
-        0x1b,
-        b'[',
-        b'M',
-        (cb + 32) as u8,
-        (cx + 32) as u8,
-        (cy + 32) as u8,
-    ]);
+    out.extend_from_slice(&[0x1b, b'[', b'M', (cb + 32) as u8, (cx + 32) as u8, (cy + 32) as u8]);
 }
 
 /// Mouse press/release/motion: X10 (`CSI M ...`) or SGR (`CSI < ... M/m`).
@@ -340,20 +311,10 @@ pub fn mouse_encode(
     out: &mut Vec<u8>,
 ) {
     // The wire encoding is 0-based with 3 as its own "no button" sentinel.
-    let mut cb = if sgr || pressed {
-        if button == 0 { 3 } else { button - 1 }
-    } else {
-        3
-    };
+    let mut cb = if sgr || pressed { if button == 0 { 3 } else { button - 1 } } else { 3 };
     cb |= (if motion { 32 } else { 0 }) | mouse_mod_bits(mods);
     if sgr {
-        let _ = write!(
-            out,
-            "\x1b[<{cb};{};{}{}",
-            col + 1,
-            row + 1,
-            if pressed { 'M' } else { 'm' }
-        );
+        let _ = write!(out, "\x1b[<{cb};{};{}{}", col + 1, row + 1, if pressed { 'M' } else { 'm' });
     } else {
         x10(out, cb, col, row);
     }
@@ -384,14 +345,7 @@ mod tests {
     const XK_LOWER_E: u32 = 0x65;
 
     fn key(sym: u32, sym_cp: u32, mods: u8, utf8: &[u8], action: KeyAction) -> KeyEvent {
-        KeyEvent {
-            sym,
-            sym_cp,
-            mods,
-            action,
-            utf8: utf8.to_vec(),
-            ..Default::default()
-        }
+        KeyEvent { sym, sym_cp, mods, action, utf8: utf8.to_vec(), ..Default::default() }
     }
 
     fn enc(ev: &KeyEvent, t: &Term) -> Vec<u8> {
@@ -424,19 +378,10 @@ mod tests {
         t.modes.app_cursor_keys = true;
         assert_eq!(enc(&up, &t), b"\x1bOA");
         t.modes.app_cursor_keys = false;
-        assert_eq!(
-            enc(&key(sym::UP, 0, MOD_SHIFT, b"", KeyAction::Press), &t),
-            b"\x1b[1;2A"
-        );
+        assert_eq!(enc(&key(sym::UP, 0, MOD_SHIFT, b"", KeyAction::Press), &t), b"\x1b[1;2A");
         assert_eq!(enc(&a_release, &t), b"");
-        assert_eq!(
-            enc(&key(0xffbf, 0, 0, b"", KeyAction::Press), &t),
-            b"\x1bOQ"
-        ); // F2
-        assert_eq!(
-            enc(&key(0xffc9, 0, MOD_CTRL, b"", KeyAction::Press), &t),
-            b"\x1b[24;5~"
-        ); // ctrl+F12
+        assert_eq!(enc(&key(0xffbf, 0, 0, b"", KeyAction::Press), &t), b"\x1bOQ"); // F2
+        assert_eq!(enc(&key(0xffc9, 0, MOD_CTRL, b"", KeyAction::Press), &t), b"\x1b[24;5~"); // ctrl+F12
 
         // ---- kitty protocol: CSI > / < / = / ? u wired through the parser ----
         t.feed(b"\x1b[>1u"); // push, disambiguate
@@ -455,53 +400,20 @@ mod tests {
         assert_eq!(enc(&a_press, &t), b"a"); // plain text still passes through as text
         assert_eq!(enc(&ctrl_a, &t), b"\x1b[97;5u");
         assert_eq!(enc(&up, &t), b"\x1b[A"); // legacy final, no params needed
-        assert_eq!(
-            enc(&key(sym::UP, 0, MOD_CTRL, b"", KeyAction::Press), &t),
-            b"\x1b[1;5A"
-        );
+        assert_eq!(enc(&key(sym::UP, 0, MOD_CTRL, b"", KeyAction::Press), &t), b"\x1b[1;5A");
         let enter = key(sym::RETURN, '\r' as u32, 0, b"\r", KeyAction::Press);
         assert_eq!(enc(&enter, &t), b"\r"); // so `reset` can still be typed
-        assert_eq!(
-            enc(
-                &key(sym::RETURN, '\r' as u32, MOD_CTRL, b"\r", KeyAction::Press),
-                &t
-            ),
-            b"\x1b[13;5u"
-        );
+        assert_eq!(enc(&key(sym::RETURN, '\r' as u32, MOD_CTRL, b"\r", KeyAction::Press), &t), b"\x1b[13;5u");
         assert_eq!(enc(&a_release, &t), b""); // report-event is off: releases are silent
 
         // ---- kitty encoding, disambiguate + report events ----
         t.feed(b"\x1b[=3u");
         assert_eq!(enc(&ctrl_a, &t), b"\x1b[97;5u"); // press: event type 1 stays implicit
-        assert_eq!(
-            enc(
-                &key(
-                    XK_LOWER_A,
-                    'a' as u32,
-                    MOD_CTRL,
-                    b"\x01",
-                    KeyAction::Release
-                ),
-                &t
-            ),
-            b"\x1b[97;5:3u"
-        );
-        assert_eq!(
-            enc(
-                &key(XK_LOWER_A, 'a' as u32, MOD_CTRL, b"\x01", KeyAction::Repeat),
-                &t
-            ),
-            b"\x1b[97;5:2u"
-        );
+        assert_eq!(enc(&key(XK_LOWER_A, 'a' as u32, MOD_CTRL, b"\x01", KeyAction::Release), &t), b"\x1b[97;5:3u");
+        assert_eq!(enc(&key(XK_LOWER_A, 'a' as u32, MOD_CTRL, b"\x01", KeyAction::Repeat), &t), b"\x1b[97;5:2u");
         let ctrl_shift_e = KeyEvent {
             unshifted_cp: XK_LOWER_E,
-            ..key(
-                XK_E,
-                'E' as u32,
-                MOD_CTRL | MOD_SHIFT,
-                b"\x05",
-                KeyAction::Press,
-            )
+            ..key(XK_E, 'E' as u32, MOD_CTRL | MOD_SHIFT, b"\x05", KeyAction::Press)
         };
         assert_eq!(enc(&ctrl_shift_e, &t), b"\x1b[101;6u"); // nvim's flags: must differ from ctrl+e
 
@@ -513,17 +425,11 @@ mod tests {
         // ---- report-alternate: functional keys carry no alternates ----
         t.feed(b"\x1b[=7u");
         // xkb maps Delete/BackSpace to U+007F/U+0008, which must not leak as ":127"
-        let del = KeyEvent {
-            unshifted_cp: 0x7f,
-            base_cp: 0x7f,
-            ..key(sym::DELETE, 0x7f, 0, b"\x7f", KeyAction::Press)
-        };
+        let del =
+            KeyEvent { unshifted_cp: 0x7f, base_cp: 0x7f, ..key(sym::DELETE, 0x7f, 0, b"\x7f", KeyAction::Press) };
         assert_eq!(enc(&del, &t), b"\x1b[3~");
-        let bksp = KeyEvent {
-            unshifted_cp: 0x08,
-            base_cp: 0x08,
-            ..key(sym::BACKSPACE, 0x08, 0, b"\x08", KeyAction::Press)
-        };
+        let bksp =
+            KeyEvent { unshifted_cp: 0x08, base_cp: 0x08, ..key(sym::BACKSPACE, 0x08, 0, b"\x08", KeyAction::Press) };
         assert_eq!(enc(&bksp, &t), b"\x7f");
 
         t.feed(b"\x1b[<u"); // pop back to the never-touched base level
@@ -545,21 +451,13 @@ mod tests {
 
     fn letter(shifted: bool, mods: u8, action: KeyAction) -> KeyEvent {
         let c = if shifted { b'A' } else { b'a' };
-        KeyEvent {
-            unshifted_cp: 'a' as u32,
-            base_cp: 'a' as u32,
-            ..key(c as u32, c as u32, mods, &[c], action)
-        }
+        KeyEvent { unshifted_cp: 'a' as u32, base_cp: 'a' as u32, ..key(c as u32, c as u32, mods, &[c], action) }
     }
 
     #[test]
     fn enter_tab_backspace() {
         use KeyAction::*;
-        for (s, byte) in [
-            (sym::RETURN, b'\r'),
-            (sym::TAB, b'\t'),
-            (sym::BACKSPACE, 0x7f),
-        ] {
+        for (s, byte) in [(sym::RETURN, b'\r'), (sym::TAB, b'\t'), (sym::BACKSPACE, 0x7f)] {
             for flags in [0, 1, 2, 3, 7, 0b10111, 0b100011] {
                 for mods in [0, MOD_NUM_LOCK, MOD_CAPS_LOCK] {
                     let k = |action| key(s, byte as u32, mods, &[byte], action);
@@ -596,10 +494,7 @@ mod tests {
     #[test]
     fn flags_do_not_imply_disambiguate() {
         use KeyAction::*;
-        let ctrl_a = |action| KeyEvent {
-            utf8: vec![1],
-            ..letter(false, MOD_CTRL, action)
-        };
+        let ctrl_a = |action| KeyEvent { utf8: vec![1], ..letter(false, MOD_CTRL, action) };
         let esc = |action| key(sym::ESCAPE, 0x1b, 0, b"\x1b", action);
         let up = |action| key(sym::UP, 0, 0, b"", action);
         for flags in [2, 4, 16, 32, 0b110110] {
@@ -625,21 +520,15 @@ mod tests {
         // Caps Lock alone also yields 'A', but Shift isn't held
         let caps = letter(true, MOD_CAPS_LOCK, Press);
         assert_eq!(enc(&caps, &t), b"\x1b[97;65u");
-        let cyrillic = KeyEvent {
-            unshifted_cp: 0x441,
-            base_cp: 'c' as u32,
-            ..key(0x6d3, 0x441, MOD_CTRL, b"\x03", Press)
-        };
+        let cyrillic =
+            KeyEvent { unshifted_cp: 0x441, base_cp: 'c' as u32, ..key(0x6d3, 0x441, MOD_CTRL, b"\x03", Press) };
         assert_eq!(enc(&cyrillic, &t), b"\x1b[1089::99;5u");
 
         let t = term(0b11000);
         assert_eq!(enc(&letter(true, MOD_SHIFT, Press), &t), b"\x1b[97;2;65u");
         assert_eq!(enc(&letter(false, 0, Press), &t), b"\x1b[97;;97u");
         assert_eq!(enc(&letter(false, MOD_ALT, Press), &t), b"\x1b[97;3u");
-        let two = KeyEvent {
-            utf8: "e\u{301}".into(),
-            ..letter(false, 0, Press)
-        };
+        let two = KeyEvent { utf8: "e\u{301}".into(), ..letter(false, 0, Press) };
         assert_eq!(enc(&two, &t), b"\x1b[97;;101:769u");
     }
 
@@ -652,15 +541,10 @@ mod tests {
         assert_eq!(enc(&tab(MOD_SHIFT | MOD_ALT), &t), b"\x1b\x1b[Z");
         assert_eq!(enc(&key(0xfe51, 0, MOD_ALT, b"", Press), &t), b""); // dead_acute
 
-        let ctrl_shift_a = KeyEvent {
-            utf8: vec![1],
-            ..letter(true, MOD_CTRL | MOD_SHIFT | MOD_NUM_LOCK, Press)
-        };
+        let ctrl_shift_a = KeyEvent { utf8: vec![1], ..letter(true, MOD_CTRL | MOD_SHIFT | MOD_NUM_LOCK, Press) };
         assert_eq!(enc(&ctrl_shift_a, &t), b"\x1b[97;6u");
-        let ctrl_underscore = KeyEvent {
-            unshifted_cp: '-' as u32,
-            ..key('_' as u32, '_' as u32, MOD_CTRL | MOD_SHIFT, b"\x1f", Press)
-        };
+        let ctrl_underscore =
+            KeyEvent { unshifted_cp: '-' as u32, ..key('_' as u32, '_' as u32, MOD_CTRL | MOD_SHIFT, b"\x1f", Press) };
         assert_eq!(enc(&ctrl_underscore, &t), b"\x1f");
         assert_eq!(enc(&letter(false, MOD_ALT, Press), &t), b"\x1ba");
         assert_eq!(enc(&letter(false, MOD_SUPER, Press), &t), b"\x1b[97;9u");
@@ -717,10 +601,7 @@ mod tests {
         assert_eq!(m(1, true, false, 5, 10, 0, true), b"\x1b[<0;6;11M");
         assert_eq!(m(1, false, false, 5, 10, 0, true), b"\x1b[<0;6;11m");
         assert_eq!(m(1, true, true, 5, 10, 0, true), b"\x1b[<32;6;11M");
-        assert_eq!(
-            m(2, true, false, 0, 0, MOD_SHIFT | MOD_CTRL, true),
-            b"\x1b[<21;1;1M"
-        );
+        assert_eq!(m(2, true, false, 0, 0, MOD_SHIFT | MOD_CTRL, true), b"\x1b[<21;1;1M");
         // no-button motion (any-event mode, nothing held): cb forced to xterm's 3
         assert_eq!(m(0, true, true, 0, 0, 0, true), b"\x1b[<35;1;1M");
         // X10: cb+32/col+32/row+32 as raw bytes; release always reports cb=3

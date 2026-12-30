@@ -205,12 +205,7 @@ impl Parser {
             match self.state {
                 State::OscString => p.osc(&self.str, bel),
                 State::ApcString => p.apc(&self.str),
-                State::Dcs => p.dcs(
-                    self.csi.private_marker,
-                    self.csi.params(),
-                    self.csi.fin,
-                    &self.str,
-                ),
+                State::Dcs => p.dcs(self.csi.private_marker, self.csi.params(), self.csi.fin, &self.str),
                 _ => {}
             }
         }
@@ -454,22 +449,10 @@ mod tests {
             write!(self.0, "{})", c.fin as char).unwrap();
         }
         fn esc(&mut self, inter: &[u8], fin: u8) {
-            write!(
-                self.0,
-                "E({}{})",
-                String::from_utf8_lossy(inter),
-                fin as char
-            )
-            .unwrap();
+            write!(self.0, "E({}{})", String::from_utf8_lossy(inter), fin as char).unwrap();
         }
         fn osc(&mut self, data: &[u8], bel: bool) {
-            write!(
-                self.0,
-                "O({}{})",
-                String::from_utf8_lossy(data),
-                if bel { "|bel" } else { "" }
-            )
-            .unwrap();
+            write!(self.0, "O({}{})", String::from_utf8_lossy(data), if bel { "|bel" } else { "" }).unwrap();
         }
         fn apc(&mut self, data: &[u8]) {
             write!(self.0, "A({})", String::from_utf8_lossy(data)).unwrap();

@@ -51,21 +51,11 @@ pub fn decode_into(input: &[u8], out: &mut Vec<u8>) -> Option<()> {
 pub fn encode(input: &[u8]) -> String {
     let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     for c in input.chunks(3) {
-        let bits = (c[0] as u32) << 16
-            | (*c.get(1).unwrap_or(&0) as u32) << 8
-            | *c.get(2).unwrap_or(&0) as u32;
+        let bits = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
         out.push(ALPHABET[(bits >> 18) as usize] as char);
         out.push(ALPHABET[(bits >> 12 & 63) as usize] as char);
-        out.push(if c.len() > 1 {
-            ALPHABET[(bits >> 6 & 63) as usize] as char
-        } else {
-            '='
-        });
-        out.push(if c.len() > 2 {
-            ALPHABET[(bits & 63) as usize] as char
-        } else {
-            '='
-        });
+        out.push(if c.len() > 1 { ALPHABET[(bits >> 6 & 63) as usize] as char } else { '=' });
+        out.push(if c.len() > 2 { ALPHABET[(bits & 63) as usize] as char } else { '=' });
     }
     out
 }

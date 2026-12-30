@@ -520,9 +520,7 @@ fn selection_cancel() {
 fn fastfetch_sixel_regression() {
     let mut t = term(187, 47);
     t.set_cell_size(10, 23);
-    t.feed(include_bytes!(
-        "../../testdata/fastfetch-sixel-regression.raw"
-    ));
+    t.feed(include_bytes!("../../testdata/fastfetch-sixel-regression.raw"));
     for r in 0..t.rows {
         let text = row_text(&mut t, r);
         assert!(!text.contains("memm"), "row {r} corrupted: [{text}]");
@@ -533,11 +531,7 @@ fn fastfetch_sixel_regression() {
     t.resize(60, 47);
     t.resize(187, 47);
     for r in 0..t.rows {
-        assert_eq!(
-            t.grid().cells(r),
-            &before[r as usize][..],
-            "row {r} changed across resize"
-        );
+        assert_eq!(t.grid().cells(r), &before[r as usize][..], "row {r} changed across resize");
     }
 }
 
@@ -547,9 +541,7 @@ fn fastfetch_sixel_regression() {
 fn fastfetch_kitty_regression() {
     let mut t = term(92, 47);
     t.set_cell_size(10, 23);
-    t.feed(include_bytes!(
-        "../../testdata/fastfetch-kitty-regression.raw"
-    ));
+    t.feed(include_bytes!("../../testdata/fastfetch-kitty-regression.raw"));
     assert!(t.replies.is_empty());
     let p = t.graphics.placements()[0];
     assert!(p.is_on(false) && (p.row, p.col) == (0, 0));
@@ -684,10 +676,8 @@ fn osc_hyperlinks() {
 #[test]
 fn palette_apply() {
     let mut t = term(10, 2);
-    let p = PaletteFile::parse(
-        b"fg=aaaaaa\nbg=111111\ncursor=00ff00\ncolor1=ff0000\ncolor2=00ff00\ncolor5=9b57f5\n",
-    )
-    .unwrap();
+    let p = PaletteFile::parse(b"fg=aaaaaa\nbg=111111\ncursor=00ff00\ncolor1=ff0000\ncolor2=00ff00\ncolor5=9b57f5\n")
+        .unwrap();
     t.colors_changed = false;
     t.apply_palette(&p);
     assert!(t.colors_changed);
@@ -698,9 +688,7 @@ fn palette_apply() {
 
     // A program override survives a reload, but the reset target moves
     t.feed(b"\x1b]4;1;#123456\x07\x1b]11;#222222\x07\x1b]12;#333333\x07");
-    let p =
-        PaletteFile::parse(b"fg=bbbbbb\nbg=000000\ncursor=ffffff\ncolor1=0000ff\ncolor2=00ffff\n")
-            .unwrap();
+    let p = PaletteFile::parse(b"fg=bbbbbb\nbg=000000\ncursor=ffffff\ncolor1=0000ff\ncolor2=00ffff\n").unwrap();
     t.apply_palette(&p);
     assert!(t.palette[1] == 0x123456 && t.initial_palette[1] == 0x0000ff);
     assert_eq!(t.palette[2], 0x00ffff);
@@ -718,22 +706,11 @@ fn palette_apply() {
 // ---- links (test_url.c) ----
 
 // URI at (row, col) compared with want (None = no link); range checked if found.
-fn link_is(
-    t: &mut Term,
-    row: i32,
-    col: i32,
-    want: Option<&str>,
-    r0: i32,
-    c0: i32,
-    r1: i32,
-    c1: i32,
-) -> bool {
+fn link_is(t: &mut Term, row: i32, col: i32, want: Option<&str>, r0: i32, c0: i32, r1: i32, c1: i32) -> bool {
     let got = t.url_at(row, col);
     match (want, &got) {
         (None, None) => true,
-        (Some(w), Some((r, uri))) => {
-            uri == w && (r.start.row, r.start.col, r.end.row, r.end.col) == (r0, c0, r1, c1)
-        }
+        (Some(w), Some((r, uri))) => uri == w && (r.start.row, r.start.col, r.end.row, r.end.col) == (r0, c0, r1, c1),
         _ => {
             eprintln!("  at {row},{col}: got {:?}", got.map(|g| g.1));
             false
@@ -762,16 +739,7 @@ fn url_text() {
     let mut t = term(20, 4);
     // Soft-wraps after "c_(", so the URL continues on row 1
     t.feed(b"see (https://a.b/c_(d)).\r\n");
-    assert!(link_is(
-        &mut t,
-        0,
-        10,
-        Some("https://a.b/c_(d)"),
-        0,
-        5,
-        1,
-        1
-    ));
+    assert!(link_is(&mut t, 0, 10, Some("https://a.b/c_(d)"), 0, 5, 1, 1));
     assert!(link_is(&mut t, 1, 0, Some("https://a.b/c_(d)"), 0, 5, 1, 1));
     assert!(link_is(&mut t, 1, 2, None, 0, 0, 0, 0)); // unbalanced ')' trimmed
     assert!(link_is(&mut t, 0, 4, None, 0, 0, 0, 0));
@@ -896,10 +864,7 @@ mod gfx {
         assert_eq!(send_apc(&mut t, "f=24,s=2,v=2,i=2,a=T", &px), ok(2));
         let got = rgba(&mut t, 2).unwrap();
         for i in 0..4 {
-            assert_eq!(
-                &got[4 * i..4 * i + 4],
-                &[px[3 * i], px[3 * i + 1], px[3 * i + 2], 0xff]
-            );
+            assert_eq!(&got[4 * i..4 * i + 4], &[px[3 * i], px[3 * i + 1], px[3 * i + 2], 0xff]);
         }
     }
 
@@ -923,10 +888,7 @@ mod gfx {
     #[test]
     fn query_does_not_store() {
         let mut t = term(10, 2);
-        assert_eq!(
-            send_apc(&mut t, "f=32,s=1,v=1,i=9,a=q", &[5, 6, 7, 8]),
-            ok(9)
-        );
+        assert_eq!(send_apc(&mut t, "f=32,s=1,v=1,i=9,a=q", &[5, 6, 7, 8]), ok(9));
         assert!(!has(&mut t, 9));
     }
 
@@ -979,10 +941,7 @@ mod gfx {
     fn zlib_compressed() {
         let mut t = term(10, 2);
         let px: Vec<u8> = (0..64u32).map(|i| (i * 7 + 1) as u8).collect();
-        assert_eq!(
-            send_apc(&mut t, "f=32,s=4,v=4,i=30,a=T,o=z", &zlib(&px)),
-            ok(30)
-        );
+        assert_eq!(send_apc(&mut t, "f=32,s=4,v=4,i=30,a=T,o=z", &zlib(&px)), ok(30));
         assert_eq!(rgba(&mut t, 30).unwrap(), px);
     }
 
@@ -990,10 +949,7 @@ mod gfx {
     fn png_roundtrip() {
         let mut t = term(10, 2);
         let px: Vec<u8> = (0..24u32).map(|i| (i * 11 + 5) as u8).collect();
-        assert_eq!(
-            send_apc(&mut t, "f=100,i=40,a=T", &png_rgba(3, 2, &px)),
-            ok(40)
-        );
+        assert_eq!(send_apc(&mut t, "f=100,i=40,a=T", &png_rgba(3, 2, &px)), ok(40));
         let img = t.graphics.find(40).unwrap();
         assert!(img.width == 3 && img.height == 2 && **img.pixels == px[..]);
     }
@@ -1006,27 +962,17 @@ mod gfx {
         let (over_w, over_h) = (8192, 2050); // 64 MiB + 64 KiB
         let comp = zlib(&vec![0; over_w * over_h * 4]);
         assert!(
-            send_apc(
-                &mut t,
-                &format!("f=32,s={over_w},v={over_h},i=50,a=T,o=z"),
-                &comp
-            )
-            .starts_with("\x1b_Gi=50;ENOSPC")
+            send_apc(&mut t, &format!("f=32,s={over_w},v={over_h},i=50,a=T,o=z"), &comp)
+                .starts_with("\x1b_Gi=50;ENOSPC")
         );
         assert!(!has(&mut t, 50));
 
         // 40 MiB + 30 MiB exceed the quota: the older is evicted once the newer is stored.
         let a = zlib(&vec![0; 4096 * 2560 * 4]);
         let b = zlib(&vec![0; 4096 * 1920 * 4]);
-        assert_eq!(
-            send_apc(&mut t, "f=32,s=4096,v=2560,i=51,a=T,o=z", &a),
-            ok(51)
-        );
+        assert_eq!(send_apc(&mut t, "f=32,s=4096,v=2560,i=51,a=T,o=z", &a), ok(51));
         assert!(has(&mut t, 51));
-        assert_eq!(
-            send_apc(&mut t, "f=32,s=4096,v=1920,i=52,a=T,o=z", &b),
-            ok(52)
-        );
+        assert_eq!(send_apc(&mut t, "f=32,s=4096,v=1920,i=52,a=T,o=z", &b), ok(52));
         assert!(!has(&mut t, 51)); // evicted
         assert!(has(&mut t, 52));
         assert!(t.graphics.total_bytes() <= QUOTA_BYTES);
@@ -1040,10 +986,7 @@ mod gfx {
         let mb20 = zlib(&vec![0; 4096 * 1280 * 4]);
         let mb30 = zlib(&vec![0; 4096 * 1920 * 4]);
         assert_eq!(send_apc(&mut t, "f=32,s=4096,v=1280,i=1,o=z", &mb20), ok(1));
-        assert_eq!(
-            send_apc(&mut t, "f=32,s=4096,v=1280,i=2,o=z,N=1", &mb20),
-            ok(2)
-        );
+        assert_eq!(send_apc(&mut t, "f=32,s=4096,v=1280,i=2,o=z,N=1", &mb20), ok(2));
         assert_eq!(send_apc(&mut t, "f=32,s=4096,v=1920,i=3,o=z", &mb30), ok(3));
         assert!(has(&mut t, 1) && !has(&mut t, 2) && has(&mut t, 3));
 
@@ -1058,10 +1001,7 @@ mod gfx {
     #[test]
     fn indexed_formats() {
         let mut t = term(10, 2);
-        assert_eq!(
-            send_apc(&mut t, "f=8,s=2,v=2,i=1", &[1, 2, 248, 254]),
-            ok(1)
-        );
+        assert_eq!(send_apc(&mut t, "f=8,s=2,v=2,i=1", &[1, 2, 248, 254]), ok(1));
         let img = t.graphics.find(1).unwrap();
         assert!(img.bpp == 1 && **img.pixels == [1, 2, 248, 254]);
         assert_eq!(send_apc(&mut t, "f=16,s=2,v=1,i=2", &[7, 255, 9, 0]), ok(2));
@@ -1072,10 +1012,7 @@ mod gfx {
             send_apc(&mut t, "f=16,s=2,v=1,i=3", &[7, 255, 9]),
             "\x1b_Gi=3;EINVAL:pixel data size mismatch\x1b\\"
         );
-        assert_eq!(
-            send_apc(&mut t, "f=8,s=2,v=1,i=4,o=z", &zlib(&[3, 4])),
-            ok(4)
-        );
+        assert_eq!(send_apc(&mut t, "f=8,s=2,v=1,i=4,o=z", &zlib(&[3, 4])), ok(4));
         assert_eq!(**t.graphics.find(4).unwrap().pixels, [3, 4]);
     }
 
@@ -1087,12 +1024,7 @@ mod gfx {
         t.cursor_color_set = false;
         let c = t.indexed_colors();
         assert_eq!(c[5], 0x123456);
-        assert_eq!(
-            c[248..],
-            [
-                0x111111, 0xeeeeee, 0xeeeeee, 0x111111, 0xeeeeee, 0x111111, 0xaa00aa, 0xeeeeee
-            ]
-        );
+        assert_eq!(c[248..], [0x111111, 0xeeeeee, 0xeeeeee, 0x111111, 0xeeeeee, 0x111111, 0xaa00aa, 0xeeeeee]);
         (t.cursor_color, t.cursor_color_set) = (0x00ff00, true);
         assert_eq!(t.indexed_colors()[252], 0x00ff00);
         t.modes.reverse_video = true;
@@ -1143,10 +1075,7 @@ mod gfx {
         assert!(p.cols == 3 && p.rows == 2);
 
         // Combined a=T + U=1: transmit and place in one command.
-        assert_eq!(
-            send_apc(&mut t, "f=32,s=2,v=2,i=61,a=T,U=1,c=4,r=5,p=9", &px),
-            ok_p(61, 9)
-        );
+        assert_eq!(send_apc(&mut t, "f=32,s=2,v=2,i=61,a=T,U=1,c=4,r=5,p=9", &px), ok_p(61, 9));
         let p2 = t.graphics.placement_get(61, 9).unwrap().clone();
         assert!(p2.cols == 4 && p2.rows == 5);
         assert_eq!(t.graphics.placement_get_any(61), Some(&p2));
@@ -1162,10 +1091,7 @@ mod gfx {
         // Missing columns/rows default from the image's pixel size, so yazi's bare "a=T,U=1" works.
         t.set_cell_size(10, 20);
         let cur = cursor(&t);
-        assert_eq!(
-            send_apc(&mut t, "f=32,s=25,v=41,i=72,a=T,U=1,p=4", &[0; 25 * 41 * 4]),
-            ok_p(72, 4)
-        );
+        assert_eq!(send_apc(&mut t, "f=32,s=25,v=41,i=72,a=T,U=1,p=4", &[0; 25 * 41 * 4]), ok_p(72, 4));
         let v = t.graphics.placement_get(72, 4).unwrap();
         assert!(v.cols == 3 && v.rows == 3);
         assert_eq!(cursor(&t), cur); // virtual: nothing drawn
@@ -1193,10 +1119,7 @@ mod gfx {
     fn nonvirtual_placement_default_size() {
         let mut t = term(20, 5);
         t.set_cell_size(8, 16);
-        assert_eq!(
-            send_apc(&mut t, "f=32,s=20,v=33,i=91,a=T", &[0; 20 * 33 * 4]),
-            ok(91)
-        );
+        assert_eq!(send_apc(&mut t, "f=32,s=20,v=33,i=91,a=T", &[0; 20 * 33 * 4]), ok(91));
         assert_eq!(send_apc(&mut t, "a=p,i=91,p=6", b""), ok_p(91, 6));
         let p = nonvirtual_at(&t, 0, 0).unwrap();
         assert!(p.cols == 3 && p.rows == 3);
@@ -1208,10 +1131,7 @@ mod gfx {
         let mut t = term(10, 5);
         t.set_cell_size(10, 10);
         let px = [0; 16];
-        assert_eq!(
-            send_apc(&mut t, "f=32,s=2,v=2,i=92,a=T,c=2,r=2,p=7", &px),
-            ok_p(92, 7)
-        );
+        assert_eq!(send_apc(&mut t, "f=32,s=2,v=2,i=92,a=T,c=2,r=2,p=7", &px), ok_p(92, 7));
         assert!(is_image(&t, 0, 0));
         assert_eq!(cursor(&t), (1, 2));
 
@@ -1279,10 +1199,7 @@ mod gfx {
     }
 
     fn parse_id_num(reply: &str) -> (u32, u32) {
-        let body = reply
-            .strip_prefix("\x1b_Gi=")
-            .and_then(|r| r.strip_suffix(";OK\x1b\\"))
-            .unwrap();
+        let body = reply.strip_prefix("\x1b_Gi=").and_then(|r| r.strip_suffix(";OK\x1b\\")).unwrap();
         let (id, num) = body.split_once(",I=").unwrap();
         (id.parse().unwrap(), num.parse().unwrap())
     }
@@ -1317,21 +1234,9 @@ mod gfx {
         let mut t = term(10, 5);
         t.set_cell_size(10, 10);
         // Crop 20x10 px at (5, 6); no c=/r=, so the size follows the crop: 2x1 cells.
-        send_apc(
-            &mut t,
-            "f=32,s=40,v=30,i=1,a=T,x=5,y=6,w=20,h=10",
-            &[0; 40 * 30 * 4],
-        );
+        send_apc(&mut t, "f=32,s=40,v=30,i=1,a=T,x=5,y=6,w=20,h=10", &[0; 40 * 30 * 4]);
         let p = nonvirtual_at(&t, 0, 0).unwrap();
-        assert_eq!(
-            p.src,
-            graphics::Rect {
-                x: 5,
-                y: 6,
-                w: 20,
-                h: 10
-            }
-        );
+        assert_eq!(p.src, graphics::Rect { x: 5, y: 6, w: 20, h: 10 });
         assert!(p.cols == 2 && p.rows == 1);
 
         // An oversized rectangle is clamped to the image; a virtual placement
@@ -1503,22 +1408,13 @@ mod gfx {
         send_apc(&mut t, "a=p,i=1,c=4294967295,C=1", b"");
         assert!(placed(&t).cols == 10_000 && placed(&t).rows <= 10_000);
 
-        assert_eq!(
-            send_apc(&mut t, "a=q,i=2,e=p,X=1,Y=2,k=2", b""),
-            "\x1b_Gi=2,e=p,X=1,Y=2,k=2;OK\x1b\\"
-        );
-        assert_eq!(
-            send_apc(&mut t, "a=q,i=2,e=p,k=3", b""),
-            "\x1b_Gi=2,e=p;OK\x1b\\"
-        );
+        assert_eq!(send_apc(&mut t, "a=q,i=2,e=p,X=1,Y=2,k=2", b""), "\x1b_Gi=2,e=p,X=1,Y=2,k=2;OK\x1b\\");
+        assert_eq!(send_apc(&mut t, "a=q,i=2,e=p,k=3", b""), "\x1b_Gi=2,e=p;OK\x1b\\");
     }
 
     // Where the images are displayed: (image, row, column), by image.
     fn shown(t: &Term) -> Vec<(u32, i32, i32)> {
-        let mut all: Vec<_> = t
-            .displayed_images()
-            .map(|p| (p.image_id, p.row, p.col))
-            .collect();
+        let mut all: Vec<_> = t.displayed_images().map(|p| (p.image_id, p.row, p.col)).collect();
         all.sort();
         all
     }
@@ -1560,10 +1456,7 @@ mod gfx {
 
     #[test]
     fn relative_placements_die_with_their_parent() {
-        for del in [
-            "\x1b_Ga=d,d=i,i=1\x1b\\",
-            "\x1b_Ga=t,f=8,s=1,v=1,i=1;AA==\x1b\\",
-        ] {
+        for del in ["\x1b_Ga=d,d=i,i=1\x1b\\", "\x1b_Ga=t,f=8,s=1,v=1,i=1;AA==\x1b\\"] {
             let mut t = term(40, 10);
             put(&mut t, 1, (1, 1), (5, 5), "C=1");
             put(&mut t, 2, (1, 1), (0, 0), "P=1");
@@ -1694,10 +1587,7 @@ mod gfx {
     #[test]
     fn frame_errors() {
         let mut t = animated();
-        assert_eq!(
-            send_apc(&mut t, "a=f,i=9,f=24,s=1,v=1", b"abc"),
-            "\x1b_Gi=9;ENOENT:no image with that id\x1b\\"
-        );
+        assert_eq!(send_apc(&mut t, "a=f,i=9,f=24,s=1,v=1", b"abc"), "\x1b_Gi=9;ENOENT:no image with that id\x1b\\");
         assert_eq!(send_apc(&mut t, "a=f,f=24,s=1,v=1", b"abc"), "");
         assert_eq!(send_apc(&mut t, "a=a,s=3", b""), "");
         assert!(send_apc(&mut t, "a=a,i=9,s=3", b"").contains("ENOENT"));
@@ -1920,8 +1810,7 @@ mod gfx {
         put(&mut t, 2, (4, 1), (3, 8), "C=1"); // next to text
         put(&mut t, 3, (4, 1), (4, 18), "C=1"); // cut off already
         t.feed(b"\x1b[4;1Hx\x1b[H");
-        let cols =
-            |t: &Term| -> Vec<i32> { t.graphics.placements().iter().map(|p| p.col).collect() };
+        let cols = |t: &Term| -> Vec<i32> { t.graphics.placements().iter().map(|p| p.col).collect() };
         t.resize(10, 6);
         assert_eq!(cols(&t), [6, 8, 18]);
         t.feed(b"\x1b[2;1Hy\x1b[H"); // stays in view with text next to it
@@ -1959,28 +1848,20 @@ mod gfx {
         let path = tmp("tty-graphics-protocol.rgba");
         let px = [9, 8, 7, 6, 5, 4, 3, 2];
         std::fs::write(&path, px).unwrap();
-        assert_eq!(
-            send_apc(&mut t, "f=32,s=2,v=1,i=1,t=t", path.as_bytes()),
-            ok(1)
-        );
+        assert_eq!(send_apc(&mut t, "f=32,s=2,v=1,i=1,t=t", path.as_bytes()), ok(1));
         assert_eq!(rgba(&mut t, 1).unwrap(), px);
         assert!(!std::path::Path::new(&path).exists()); // the terminal deleted it
 
         // A plain t=f file is never deleted, and S=/O= select a slice of it.
         let path = tmp("plain.rgba");
         std::fs::write(&path, [&b"xxxx"[..], &px, b"yyyy"].concat()).unwrap();
-        assert_eq!(
-            send_apc(&mut t, "f=32,s=2,v=1,i=2,t=f,O=4,S=8", path.as_bytes()),
-            ok(2)
-        );
+        assert_eq!(send_apc(&mut t, "f=32,s=2,v=1,i=2,t=f,O=4,S=8", path.as_bytes()), ok(2));
         assert_eq!(rgba(&mut t, 2).unwrap(), px);
         assert!(std::path::Path::new(&path).exists());
         std::fs::remove_file(&path).unwrap();
 
         // Device and pseudo-filesystem paths are refused outright.
-        assert!(
-            send_apc(&mut t, "f=32,s=1,v=1,i=3,t=f", b"/dev/zero").starts_with("\x1b_Gi=3;EBADF")
-        );
+        assert!(send_apc(&mut t, "f=32,s=1,v=1,i=3,t=f", b"/dev/zero").starts_with("\x1b_Gi=3;EBADF"));
         assert!(!has(&mut t, 3));
     }
 
@@ -1989,9 +1870,7 @@ mod gfx {
     #[test]
     fn temp_file_must_really_be_one() {
         let mut t = term(10, 5);
-        let mut refused = |path: &str| {
-            send_apc(&mut t, "f=32,s=1,v=1,i=1,t=t", path.as_bytes()).ends_with(FILE_ERROR)
-        };
+        let mut refused = |path: &str| send_apc(&mut t, "f=32,s=1,v=1,i=1,t=t", path.as_bytes()).ends_with(FILE_ERROR);
         let exists = |path: &str| std::fs::symlink_metadata(path).is_ok();
 
         // no marker in the name
@@ -2002,10 +1881,8 @@ mod gfx {
 
         // outside the temp directories: directly, through "..", a file
         // symlink and a directory symlink
-        let outside = std::env::current_dir().unwrap().join(format!(
-            "target/tty-graphics-protocol-{}",
-            std::process::id()
-        ));
+        let outside =
+            std::env::current_dir().unwrap().join(format!("target/tty-graphics-protocol-{}", std::process::id()));
         std::fs::create_dir_all(&outside).unwrap();
         let file = outside.join("x");
         std::fs::write(&file, [0; 4]).unwrap();
@@ -2014,12 +1891,7 @@ mod gfx {
         let dir_link = tmp("tty-graphics-protocol-dir");
         std::os::unix::fs::symlink(file, &link).unwrap();
         std::os::unix::fs::symlink(&outside, &dir_link).unwrap();
-        for path in [
-            file.to_string(),
-            format!("/tmp/..{file}"),
-            link.clone(),
-            format!("{dir_link}/x"),
-        ] {
+        for path in [file.to_string(), format!("/tmp/..{file}"), link.clone(), format!("{dir_link}/x")] {
             assert!(refused(&path), "{path}");
             assert!(exists(file) && exists(&link));
         }
@@ -2088,18 +1960,7 @@ mod gfx {
     fn deletes_spare_virtual_placements() {
         let mut t = term(10, 3);
         send_apc(&mut t, "f=32,s=1,v=1,i=1,a=T,U=1,c=9,r=3,z=4", &[0; 4]);
-        for d in [
-            "a",
-            "A",
-            "c",
-            "C",
-            "p,x=1,y=1",
-            "Q,x=1,y=1,z=4",
-            "x,x=1",
-            "Y,y=1",
-            "z,z=4",
-            "Z,z=4",
-        ] {
+        for d in ["a", "A", "c", "C", "p,x=1,y=1", "Q,x=1,y=1,z=4", "x,x=1", "Y,y=1", "z,z=4", "Z,z=4"] {
             assert_eq!(send_apc(&mut t, &format!("a=d,d={d}"), b""), "");
             assert!(t.graphics.placement_get(1, 0).is_some(), "d={d}");
         }
@@ -2121,10 +1982,7 @@ mod gfx {
         assert!(has(&mut t, 1) && has(&mut t, 2));
         assert!((3..=5).all(|id| !has(&mut t, id)));
         assert_eq!(t.graphics.placements().len(), 2); // image 1 and the anonymous one
-        assert_eq!(
-            send_apc(&mut t, "a=q,i=9,e=d,d=R,x=1,y=2", b""),
-            "\x1b_Gi=9,e=d,d=R,x=1,y=2;OK\x1b\\"
-        );
+        assert_eq!(send_apc(&mut t, "a=q,i=9,e=d,d=R,x=1,y=2", b""), "\x1b_Gi=9,e=d,d=R,x=1,y=2;OK\x1b\\");
     }
 
     #[test]
@@ -2183,23 +2041,16 @@ mod gfx {
         }
 
         // A file larger than the image needs is read up to the size it needs.
-        assert_eq!(
-            send_apc(&mut t, "f=24,s=1,v=1,i=8,t=f", path.as_bytes()),
-            ok(8)
-        );
+        assert_eq!(send_apc(&mut t, "f=24,s=1,v=1,i=8,t=f", path.as_bytes()), ok(8));
         assert_eq!(rgba(&mut t, 8).unwrap(), b"abc\xff");
         std::fs::remove_file(&path).unwrap();
 
         // Direct data belongs to the client, so its errors stay specific.
-        assert_eq!(
-            send_apc(&mut t, "f=32,s=2,v=1,i=9", b"abcd"),
-            "\x1b_Gi=9;EINVAL:pixel data size mismatch\x1b\\"
-        );
+        assert_eq!(send_apc(&mut t, "f=32,s=2,v=1,i=9", b"abcd"), "\x1b_Gi=9;EINVAL:pixel data size mismatch\x1b\\");
     }
 
     // Compressed by libzstd, filtered by another implementation of the filter.
-    const PLANAR_RGB: &str =
-        "28b52ffd242dc5000070cecececece0032394047161f320004100025e196521401d6134372";
+    const PLANAR_RGB: &str = "28b52ffd242dc5000070cecececece0032394047161f320004100025e196521401d6134372";
     const PLANAR_RGBA: &str =
         "28b52ffd243cfd0000a0cecececece0032394047161f3200969da4ab7a1f051000a5ea022bb08003082f44dc";
 
@@ -2269,15 +2120,8 @@ mod gfx {
         std::os::unix::fs::symlink(&path, &link).unwrap();
         let m = std::fs::metadata(&path).unwrap();
         let ns = |s: i64, ns: i64| s * 1_000_000_000 + ns;
-        let good = [
-            m.len() as i64,
-            ns(m.mtime(), m.mtime_nsec()),
-            ns(m.ctime(), m.ctime_nsec()),
-            m.ino() as i64,
-        ];
-        let payload = |f: [i64; 4], path: &str| {
-            format!("{}:{}:{}:{}:{path}", f[0], f[1], f[2], f[3]).into_bytes()
-        };
+        let good = [m.len() as i64, ns(m.mtime(), m.mtime_nsec()), ns(m.ctime(), m.ctime_nsec()), m.ino() as i64];
+        let payload = |f: [i64; 4], path: &str| format!("{}:{}:{}:{}:{path}", f[0], f[1], f[2], f[3]).into_bytes();
         let mut send = |data: &[u8]| send_apc(&mut t, "f=24,s=1,v=1,i=1,t=F", data);
         assert_eq!(send(&payload(good, &path)), ok(1));
         assert_eq!(send(&payload(good, &link)), ok(1));
@@ -2309,10 +2153,7 @@ mod gfx {
         for _ in 0..7 {
             t.feed(chunk.as_bytes());
         }
-        assert_eq!(
-            send_apc(&mut t, "m=0", b""),
-            "\x1b_Gi=1;ENOSPC:too much image data\x1b\\"
-        );
+        assert_eq!(send_apc(&mut t, "m=0", b""), "\x1b_Gi=1;ENOSPC:too much image data\x1b\\");
         assert_eq!(send_apc(&mut t, "f=24,s=1,v=1,i=1", b"abc"), ok(1));
     }
 
@@ -2329,15 +2170,9 @@ mod gfx {
     #[test]
     fn feature_query() {
         let mut t = term(10, 5);
-        assert_eq!(
-            send_apc(&mut t, "a=q,i=31,e=T,U=1,C=1", b""),
-            "\x1b_Gi=31,e=T,C=1,U=1;OK\x1b\\"
-        );
+        assert_eq!(send_apc(&mut t, "a=q,i=31,e=T,U=1,C=1", b""), "\x1b_Gi=31,e=T,C=1,U=1;OK\x1b\\");
         assert!(!has(&mut t, 31));
-        assert_eq!(
-            send_apc(&mut t, "a=q,i=32,e=t,t=f,o=z,f=100,U=1", b""),
-            "\x1b_Gi=32,e=t,t=f,o=z,f=100;OK\x1b\\"
-        );
+        assert_eq!(send_apc(&mut t, "a=q,i=32,e=t,t=f,o=z,f=100,U=1", b""), "\x1b_Gi=32,e=t,t=f,o=z,f=100;OK\x1b\\");
 
         for keys in ["e=t,t=F,o=s", "e=f,t=F,o=p"] {
             let r = send_apc(&mut t, &format!("a=q,i=32,{keys}"), b"");
@@ -2347,16 +2182,10 @@ mod gfx {
         // Unimplemented actions and values are simply left out of the reply.
         assert_eq!(send_apc(&mut t, "a=q,i=33,e=r", b""), ok(33));
         for (query, reply) in [
-            (
-                "e=f,f=8,c=1,r=2,x=3,y=4,X=1,Y=5,z=-1",
-                "e=f,c=1,r=2,x=3,y=4,Y=5,X=1,z=-1",
-            ),
+            ("e=f,f=8,c=1,r=2,x=3,y=4,X=1,Y=5,z=-1", "e=f,c=1,r=2,x=3,y=4,Y=5,X=1,z=-1"),
             ("e=f,X=2", "e=f"),
             ("e=a,s=3,v=2,c=1,r=4,z=9", "e=a,c=1,r=4,s=3,v=2,z=9"),
-            (
-                "e=c,c=1,r=2,x=3,y=4,X=5,Y=6,w=7,h=8,C=1",
-                "e=c,c=1,r=2,x=3,y=4,Y=6,X=5,w=7,h=8,C=1",
-            ),
+            ("e=c,c=1,r=2,x=3,y=4,X=5,Y=6,w=7,h=8,C=1", "e=c,c=1,r=2,x=3,y=4,Y=6,X=5,w=7,h=8,C=1"),
         ] {
             let r = send_apc(&mut t, &format!("a=q,i=33,{query}"), b"");
             assert_eq!(r, format!("\x1b_Gi=33,{reply};OK\x1b\\"));
@@ -2365,38 +2194,20 @@ mod gfx {
             send_apc(&mut t, "a=q,i=34,e=T,f=16,z=-1,N=1,P=1,Q=2,H=-3,V=4", b""),
             "\x1b_Gi=34,e=T,f=16,N=1,P=1,Q=2,z=-1,H=-3,V=4;OK\x1b\\"
         );
-        assert_eq!(
-            send_apc(&mut t, "a=q,i=35,e=d,d=f", b""),
-            "\x1b_Gi=35,e=d,d=f;OK\x1b\\"
-        );
-        assert_eq!(
-            send_apc(&mut t, "a=q,i=35,e=d,d=Z,z=2", b""),
-            "\x1b_Gi=35,e=d,d=Z,z=2;OK\x1b\\"
-        );
-        assert_eq!(
-            send_apc(&mut t, "a=q,i=35,e=t,f=8", b""),
-            "\x1b_Gi=35,e=t,f=8;OK\x1b\\"
-        );
-        assert_eq!(
-            send_apc(&mut t, "a=q,i=36,e=d,d=I,p=7", b""),
-            "\x1b_Gi=36,e=d,d=I,p=7;OK\x1b\\"
-        );
+        assert_eq!(send_apc(&mut t, "a=q,i=35,e=d,d=f", b""), "\x1b_Gi=35,e=d,d=f;OK\x1b\\");
+        assert_eq!(send_apc(&mut t, "a=q,i=35,e=d,d=Z,z=2", b""), "\x1b_Gi=35,e=d,d=Z,z=2;OK\x1b\\");
+        assert_eq!(send_apc(&mut t, "a=q,i=35,e=t,f=8", b""), "\x1b_Gi=35,e=t,f=8;OK\x1b\\");
+        assert_eq!(send_apc(&mut t, "a=q,i=36,e=d,d=I,p=7", b""), "\x1b_Gi=36,e=d,d=I,p=7;OK\x1b\\");
 
         // Default values are never echoed.
-        assert_eq!(
-            send_apc(&mut t, "a=q,i=37,e=t,f=32,t=d", b""),
-            "\x1b_Gi=37,e=t;OK\x1b\\"
-        );
+        assert_eq!(send_apc(&mut t, "a=q,i=37,e=t,f=32,t=d", b""), "\x1b_Gi=37,e=t;OK\x1b\\");
         assert_eq!(send_apc(&mut t, "a=q,e=T,U=1", b""), "");
         assert_eq!(send_apc(&mut t, "a=q,i=38,e=T,q=1", b""), "");
 
         // A query between chunks leaves the transfer intact.
         let px = [1, 2, 3, 4, 5, 6, 7, 8];
         assert_eq!(send_apc(&mut t, "f=32,s=1,v=2,i=5,m=1", &px[..6]), "");
-        assert_eq!(
-            send_apc(&mut t, "a=q,i=39,e=T,U=1", b""),
-            "\x1b_Gi=39,e=T,U=1;OK\x1b\\"
-        );
+        assert_eq!(send_apc(&mut t, "a=q,i=39,e=T,U=1", b""), "\x1b_Gi=39,e=T,U=1;OK\x1b\\");
         assert_eq!(send_apc(&mut t, "m=0", &px[6..]), ok(5));
         assert_eq!(rgba(&mut t, 5).unwrap(), px);
     }
@@ -2407,14 +2218,7 @@ mod gfx {
         let name = format!("astralia-rs-test-shm-{}", std::process::id());
         let px = [1, 2, 3, 4, 5, 6, 7, 8];
         std::fs::write(format!("/dev/shm/{name}"), px).unwrap();
-        assert_eq!(
-            send_apc(
-                &mut t,
-                "f=32,s=1,v=2,i=1,t=s",
-                format!("/{name}").as_bytes()
-            ),
-            ok(1)
-        );
+        assert_eq!(send_apc(&mut t, "f=32,s=1,v=2,i=1,t=s", format!("/{name}").as_bytes()), ok(1));
         assert_eq!(rgba(&mut t, 1).unwrap(), px);
         assert!(!std::path::Path::new(&format!("/dev/shm/{name}")).exists()); // ownership passed on
 
@@ -2429,10 +2233,7 @@ mod gfx {
     fn compressed_png() {
         let mut t = term(10, 5);
         let px: Vec<u8> = (0..16).map(|i| i * 9).collect();
-        assert_eq!(
-            send_apc(&mut t, "f=100,i=1,o=z", &zlib(&png_rgba(2, 2, &px))),
-            ok(1)
-        );
+        assert_eq!(send_apc(&mut t, "f=100,i=1,o=z", &zlib(&png_rgba(2, 2, &px))), ok(1));
         let img = t.graphics.find(1).unwrap();
         assert!(img.width == 2 && **img.pixels == px[..]);
     }
@@ -2515,23 +2316,12 @@ mod placeholder {
         feed_placeholder(&mut t, [0x30D, 0x30E, 0x305]);
         assert_eq!(
             decode_at(&mut t, 0).0,
-            PlaceholderCell {
-                is_placeholder: true,
-                row: Some(1),
-                col: Some(2),
-                msb: Some(0)
-            }
+            PlaceholderCell { is_placeholder: true, row: Some(1), col: Some(2), msb: Some(0) }
         );
 
         let mut t = term(10, 2);
         feed_placeholder(&mut t, [0; 3]);
-        assert_eq!(
-            decode_at(&mut t, 0).0,
-            PlaceholderCell {
-                is_placeholder: true,
-                ..Default::default()
-            }
-        );
+        assert_eq!(decode_at(&mut t, 0).0, PlaceholderCell { is_placeholder: true, ..Default::default() });
     }
 
     // The spec's 2x2 example, every cell fully specified.
@@ -2563,10 +2353,7 @@ mod placeholder {
         let mut run = Run::default();
         for i in 0..3 {
             let (pc, c) = decode_at(&mut t, i);
-            assert_eq!(
-                resolve(&mut run, &pc, c.fg, c.ul).map(|r| (r.0, r.1)),
-                Some((0, i as i32))
-            );
+            assert_eq!(resolve(&mut run, &pc, c.fg, c.ul).map(|r| (r.0, r.1)), Some((0, i as i32)));
         }
     }
 

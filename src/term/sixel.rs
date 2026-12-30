@@ -94,8 +94,7 @@ impl Decoder {
         }
         let new_rows_alloc = (min_height + 5) / 6 * 6;
         if new_rows_alloc > self.rows_alloc {
-            self.rgba
-                .resize(self.width as usize * 4 * new_rows_alloc as usize, 0);
+            self.rgba.resize(self.width as usize * 4 * new_rows_alloc as usize, 0);
             self.rows_alloc = new_rows_alloc;
         }
         self.height = min_height;
@@ -149,15 +148,10 @@ impl Decoder {
         }
         if self.nparams > 4 {
             let p = self.params;
-            let (c1, c2, c3) = (
-                p[2].min(i32::MAX as u32) as i32,
-                p[3].min(i32::MAX as u32) as i32,
-                p[4].min(i32::MAX as u32) as i32,
-            );
+            let (c1, c2, c3) =
+                (p[2].min(i32::MAX as u32) as i32, p[3].min(i32::MAX as u32) as i32, p[4].min(i32::MAX as u32) as i32);
             match p[1] {
-                1 => {
-                    self.palette[self.color_idx] = hls_to_rgb(c1.min(360), c2.min(100), c3.min(100))
-                } // HLS: hue;lum;sat
+                1 => self.palette[self.color_idx] = hls_to_rgb(c1.min(360), c2.min(100), c3.min(100)), // HLS: hue;lum;sat
                 2 => {
                     // RGB: percentages
                     let pct = |v: i32| 255 * v.min(100) as u32 / 100;
@@ -218,9 +212,7 @@ impl Decoder {
                 }
             },
             State::Repeat => match c {
-                b'0'..=b'9' => {
-                    self.repeat_count = accum_digit(self.repeat_count, c).min(MAX_WIDTH as u32)
-                }
+                b'0'..=b'9' => self.repeat_count = accum_digit(self.repeat_count, c).min(MAX_WIDTH as u32),
                 b'?'..=b'~' => {
                     self.draw_sixel_run(c - 63, self.repeat_count);
                     self.state = State::Main;
@@ -278,9 +270,5 @@ pub fn decode(data: &[u8]) -> Option<SixelImage> {
     let mut rgba = d.rgba;
     rgba.truncate(d.width as usize * d.height as usize * 4);
     rgba.shrink_to_fit();
-    Some(SixelImage {
-        rgba,
-        width: d.width,
-        height: d.height,
-    })
+    Some(SixelImage { rgba, width: d.width, height: d.height })
 }

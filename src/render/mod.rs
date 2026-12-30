@@ -66,34 +66,15 @@ pub struct Renderer {
 /// Premultiplied, as pixman expects for a8r8g8b8 destinations.
 fn to_pixman(rgb: u32, alpha: u16) -> pixman_color_t {
     let ch = |shift: u32| (((rgb >> shift) & 0xff) * 257 * alpha as u32 / 0xffff) as u16;
-    pixman_color_t {
-        red: ch(16),
-        green: ch(8),
-        blue: ch(0),
-        alpha,
-    }
+    pixman_color_t { red: ch(16), green: ch(8), blue: ch(0), alpha }
 }
 
-fn fill_op(
-    op: pixman_op_t,
-    dst: *mut pixman_image_t,
-    rgb: u32,
-    alpha: u16,
-    x: i32,
-    y: i32,
-    w: i32,
-    h: i32,
-) {
+fn fill_op(op: pixman_op_t, dst: *mut pixman_image_t, rgb: u32, alpha: u16, x: i32, y: i32, w: i32, h: i32) {
     if w <= 0 || h <= 0 {
         return;
     }
     let c = to_pixman(rgb, alpha);
-    let b = pixman_box32_t {
-        x1: x,
-        y1: y,
-        x2: x + w,
-        y2: y + h,
-    };
+    let b = pixman_box32_t { x1: x, y1: y, x2: x + w, y2: y + h };
     // SAFETY: dst is a live image; c and b outlive the call
     unsafe { pixman_image_fill_boxes(op, dst, &c, 1, &b) };
 }
@@ -148,19 +129,11 @@ fn composite_bits(
 }
 
 fn default_fg(t: &Term) -> u32 {
-    if t.modes.reverse_video {
-        t.default_bg
-    } else {
-        t.default_fg
-    }
+    if t.modes.reverse_video { t.default_bg } else { t.default_fg }
 }
 
 fn default_bg(t: &Term) -> u32 {
-    if t.modes.reverse_video {
-        t.default_fg
-    } else {
-        t.default_bg
-    }
+    if t.modes.reverse_video { t.default_fg } else { t.default_bg }
 }
 
 fn resolve(t: &Term, c: u32, is_fg: bool, bold: bool) -> u32 {
@@ -189,11 +162,7 @@ fn sample(d: i32, src: (i32, i32), dest_len: i32, size: i32, mode: u8) -> (i32, 
     let (start, len) = src;
     // centre of the displayed pixel, in 1/256 source pixels
     let pos = start as i64 * 256 + (2 * d as i64 + 1) * len as i64 * 128 / dest_len as i64;
-    let (lo, hi) = if mode == 0 {
-        (0, size - 1)
-    } else {
-        (start, start + len - 1)
-    };
+    let (lo, hi) = if mode == 0 { (0, size - 1) } else { (start, start + len - 1) };
     let px = |i: i64| i.clamp(lo as i64, hi as i64) as i32;
     if mode == 2 {
         return (px(pos >> 8), px(pos >> 8), 0);
@@ -220,10 +189,7 @@ fn cell_style(c: &Cell) -> Style {
 }
 
 fn glyph_lut() -> [u8; 256] {
-    let gamma = std::env::var("ASTRALIA_GLYPH_GAMMA")
-        .ok()
-        .and_then(|v| v.parse::<f64>().ok())
-        .unwrap_or(1.4);
+    let gamma = std::env::var("ASTRALIA_GLYPH_GAMMA").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(1.4);
     let gamma = if gamma > 0.0 { gamma } else { 1.0 };
     std::array::from_fn(|i| (255.0 * (i as f64 / 255.0).powf(1.0 / gamma) + 0.5) as u8)
 }
@@ -302,26 +268,14 @@ impl Renderer {
 
     /// The cell's foreground, background, background alpha, and whether the
     /// background is the default one (which images below `Z_UNDER_BG` show through).
-    fn cell_colors(
-        &self,
-        t: &Term,
-        c: &Cell,
-        block_cursor: bool,
-        selected: bool,
-    ) -> (u32, u32, u16, bool) {
+    fn cell_colors(&self, t: &Term, c: &Cell, block_cursor: bool, selected: bool) -> (u32, u32, u16, bool) {
         let mut f = resolve(t, c.fg, true, c.attrs & attr::BOLD != 0);
         let mut b = resolve(t, c.bg, false, false);
 
         // Only the default background is translucent
-        let default_bg_shows = color::tag(c.bg) == color::DEFAULT
-            && c.attrs & attr::REVERSE == 0
-            && !block_cursor
-            && !selected;
-        let alpha = if default_bg_shows {
-            self.frame_alpha
-        } else {
-            0xffff
-        };
+        let default_bg_shows =
+            color::tag(c.bg) == color::DEFAULT && c.attrs & attr::REVERSE == 0 && !block_cursor && !selected;
+        let alpha = if default_bg_shows { self.frame_alpha } else { 0xffff };
 
         let swap_or_defaults = |f: &mut u32, b: &mut u32| {
             std::mem::swap(f, b);
@@ -368,31 +322,16 @@ impl Renderer {
         }
         if ul != 0 {
             let thick = fonts.underline_thickness;
-            let uy = (y + fonts.baseline + fonts.underline_pos - thick / 2)
-                .min(y + fonts.cell_height - thick);
+            let uy = (y + fonts.baseline + fonts.underline_pos - thick / 2).min(y + fonts.cell_height - thick);
             fill(dst, fg, x, uy, w, thick);
             if ul == 2 {
                 // double; curly/dotted/dashed draw as single for now
-                fill(
-                    dst,
-                    fg,
-                    x,
-                    (uy + thick * 2).min(y + fonts.cell_height - thick),
-                    w,
-                    thick,
-                );
+                fill(dst, fg, x, (uy + thick * 2).min(y + fonts.cell_height - thick), w, thick);
             }
         }
         if c.attrs & attr::STRIKE != 0 {
             let thick = fonts.strikeout_thickness;
-            fill(
-                dst,
-                fg,
-                x,
-                y + fonts.baseline + fonts.strikeout_pos - thick / 2,
-                w,
-                thick,
-            );
+            fill(dst, fg, x, y + fonts.baseline + fonts.strikeout_pos - thick / 2, w, thick);
         }
         if c.attrs & attr::OVERLINE != 0 {
             fill(dst, fg, x, y, w, fonts.underline_thickness);
@@ -401,15 +340,7 @@ impl Renderer {
 
     /// Light text on dark backgrounds looks thin under plain OVER, so its
     /// coverage goes through a gamma table (`ASTRALIA_GLYPH_GAMMA`, default 1.4).
-    fn blit_glyph(
-        &mut self,
-        fonts: &Fonts,
-        dst: *mut pixman_image_t,
-        g: &fcft_glyph,
-        fg: u32,
-        x: i32,
-        y: i32,
-    ) {
+    fn blit_glyph(&mut self, fonts: &Fonts, dst: *mut pixman_image_t, g: &fcft_glyph, fg: u32, x: i32, y: i32) {
         if g.pix.is_null() {
             return;
         }
@@ -446,29 +377,10 @@ impl Renderer {
                 *d = self.glyph_lut[s as usize];
             }
         }
-        composite_bits(
-            PIXMAN_A8,
-            self.mask_buf.as_mut_ptr().cast(),
-            w,
-            h,
-            dstride as i32,
-            solid,
-            dst,
-            gx,
-            gy,
-        );
+        composite_bits(PIXMAN_A8, self.mask_buf.as_mut_ptr().cast(), w, h, dstride as i32, solid, dst, gx, gy);
     }
 
-    fn draw_text(
-        &mut self,
-        fonts: &Fonts,
-        t: &Term,
-        dst: *mut pixman_image_t,
-        c: &Cell,
-        fg: u32,
-        mut x: i32,
-        y: i32,
-    ) {
+    fn draw_text(&mut self, fonts: &Fonts, t: &Term, dst: *mut pixman_image_t, c: &Cell, fg: u32, mut x: i32, y: i32) {
         let style = cell_style(c);
         let Some(chain) = t.composed.get(c.cp) else {
             if let Some(g) = fonts.glyph(c.cp, style) {
@@ -491,15 +403,7 @@ impl Renderer {
         }
     }
 
-    fn draw_boxdraw(
-        &mut self,
-        fonts: &Fonts,
-        dst: *mut pixman_image_t,
-        spec: &Spec,
-        fg: u32,
-        x: i32,
-        y: i32,
-    ) {
+    fn draw_boxdraw(&mut self, fonts: &Fonts, dst: *mut pixman_image_t, spec: &Spec, fg: u32, x: i32, y: i32) {
         let (cw, ch) = (fonts.cell_width, fonts.cell_height);
         let light = fonts.underline_thickness.max(2); // 1pt, ceil(96/72) = 2px at 96 dpi
         if matches!(spec.kind, Kind::Arc | Kind::Diag) {
@@ -508,45 +412,18 @@ impl Renderer {
             self.mask_buf.resize(stride * ch as usize, 0);
             boxdraw::mask(spec, cw, ch, light, &mut self.mask_buf, stride);
             let solid = self.solid(fg);
-            composite_bits(
-                PIXMAN_A8,
-                self.mask_buf.as_mut_ptr().cast(),
-                cw,
-                ch,
-                stride as i32,
-                solid,
-                dst,
-                x,
-                y,
-            );
+            composite_bits(PIXMAN_A8, self.mask_buf.as_mut_ptr().cast(), cw, ch, stride as i32, solid, dst, x, y);
             return;
         }
         for r in boxdraw::rects(spec, cw, ch, light).as_slice() {
-            fill_op(
-                PIXMAN_OP_OVER,
-                dst,
-                fg,
-                r.alpha as u16 * 257,
-                x + r.x,
-                y + r.y,
-                r.w,
-                r.h,
-            );
+            fill_op(PIXMAN_OP_OVER, dst, fg, r.alpha as u16 * 257, x + r.x, y + r.y, r.w, r.h);
         }
     }
 
     /// Draws the part of `img` in `src`, scaled to `dest`, inside `window`; both
     /// are on the target. `img.pixels` is straight alpha (palette indices resolve
     /// through `self.indexed`) and pixman wants premultiplied.
-    fn blit_image(
-        &mut self,
-        dst: *mut pixman_image_t,
-        img: &Image,
-        src: Rect,
-        dest: Rect,
-        window: Rect,
-        sampling: u8,
-    ) {
+    fn blit_image(&mut self, dst: *mut pixman_image_t, img: &Image, src: Rect, dest: Rect, window: Rect, sampling: u8) {
         let x0 = dest.x.max(window.x);
         let x1 = (dest.x + dest.w).min(window.x + window.w);
         let y0 = dest.y.max(window.y);
@@ -555,9 +432,7 @@ impl Renderer {
             return;
         }
         self.image_cols.clear();
-        self.image_cols.extend(
-            (x0..x1).map(|x| sample(x - dest.x, (src.x, src.w), dest.w, img.width, sampling)),
-        );
+        self.image_cols.extend((x0..x1).map(|x| sample(x - dest.x, (src.x, src.w), dest.w, img.width, sampling)));
 
         let bpp = img.bpp as usize;
         let indexed = &self.indexed;
@@ -575,17 +450,16 @@ impl Renderer {
         self.image_buf.clear();
         for y in y0..y1 {
             let (ya, yb, fy) = sample(y - dest.y, (src.y, src.h), dest.h, img.height, sampling);
-            self.image_buf
-                .extend(self.image_cols.iter().map(|&(xa, xb, fx)| {
-                    let at = |y| match fx {
-                        0 => px(xa, y),
-                        _ => lerp(px(xa, y), px(xb, y), fx),
-                    };
-                    match fy {
-                        0 => at(ya),
-                        _ => lerp(at(ya), at(yb), fy),
-                    }
-                }));
+            self.image_buf.extend(self.image_cols.iter().map(|&(xa, xb, fx)| {
+                let at = |y| match fx {
+                    0 => px(xa, y),
+                    _ => lerp(px(xa, y), px(xb, y), fx),
+                };
+                match fy {
+                    0 => at(ya),
+                    _ => lerp(at(ya), at(yb), fy),
+                }
+            }));
         }
         composite_bits(
             PIXMAN_A8R8G8B8,
@@ -616,9 +490,7 @@ impl Renderer {
 
     /// True if a placement with `z` in `zs` covers view row `row_idx`.
     fn row_has_images(&self, row_idx: i32, zs: RangeInclusive<i32>) -> bool {
-        self.frame_images
-            .iter()
-            .any(|p| zs.contains(&p.z) && (p.row..p.bottom()).contains(&row_idx))
+        self.frame_images.iter().any(|p| zs.contains(&p.z) && (p.row..p.bottom()).contains(&row_idx))
     }
 
     /// Draws this frame's placement slices with `z` in `zs` on view row
@@ -632,12 +504,7 @@ impl Renderer {
         dst: *mut pixman_image_t,
     ) {
         let (cw, ch) = (fonts.cell_width, fonts.cell_height);
-        let window = Rect {
-            x: self.pad_x,
-            y: self.pad_y + row_idx * ch,
-            w: t.cols * cw,
-            h: ch,
-        };
+        let window = Rect { x: self.pad_x, y: self.pad_y + row_idx * ch, w: t.cols * cw, h: ch };
         let images = std::mem::take(&mut self.frame_images);
         for p in &images {
             if !zs.contains(&p.z) || !(p.row..p.bottom()).contains(&row_idx) {
@@ -697,8 +564,7 @@ impl Renderer {
         cells.clear();
         cells.extend_from_slice(t.view_row(row_idx).cells());
 
-        let cursor_here =
-            t.modes.cursor_visible && !self.blink_off && t.cursor.row + t.view_offset == row_idx;
+        let cursor_here = t.modes.cursor_visible && !self.blink_off && t.cursor.row + t.view_offset == row_idx;
         let cursor_col = if cursor_here { t.cursor.col } else { -1 };
         let block = cursor_here && t.cursor_style == CursorStyle::Block && self.focused;
 
@@ -713,27 +579,12 @@ impl Renderer {
         let (mut hover_from, mut hover_to) = (0, 0);
         let hover = t.link_hover.range;
         if t.link_hover.active && live_row >= hover.start.row && live_row <= hover.end.row {
-            hover_from = if live_row == hover.start.row {
-                hover.start.col
-            } else {
-                0
-            };
-            hover_to = if live_row == hover.end.row {
-                hover.end.col + 1
-            } else {
-                cols
-            };
+            hover_from = if live_row == hover.start.row { hover.start.col } else { 0 };
+            hover_to = if live_row == hover.end.row { hover.end.col + 1 } else { cols };
         }
 
-        let mut clip = pixman_region32_t {
-            extents: pixman_box32_t {
-                x1: 0,
-                y1: 0,
-                x2: 0,
-                y2: 0,
-            },
-            data: std::ptr::null_mut(),
-        };
+        let mut clip =
+            pixman_region32_t { extents: pixman_box32_t { x1: 0, y1: 0, x2: 0, y2: 0 }, data: std::ptr::null_mut() };
         // SAFETY: clip is initialized here and finalized at the end of the row
         unsafe {
             pixman_region32_init_rect(&mut clip, self.pad_x, y, (cols * cw) as u32, ch as u32);
@@ -745,15 +596,7 @@ impl Renderer {
         // leave the default-background runs below alone.
         let under_bg = self.row_has_images(row_idx, i32::MIN..=Z_UNDER_BG - 1);
         if under_bg {
-            fill_alpha(
-                dst,
-                default_bg(t),
-                self.frame_alpha,
-                self.pad_x,
-                y,
-                cols * cw,
-                ch,
-            );
+            fill_alpha(dst, default_bg(t), self.frame_alpha, self.pad_x, y, cols * cw, ch);
             self.draw_images(fonts, t, row_idx, i32::MIN..=Z_UNDER_BG - 1, dst);
         }
 
@@ -763,8 +606,7 @@ impl Renderer {
             let (mut bg, mut alpha, mut is_default) = (0, 0xffff, false);
             if col < cols {
                 let c = &cells[col as usize];
-                let on_cursor =
-                    block && (col == cursor_col || (c.cp == CELL_SPACER && col - 1 == cursor_col));
+                let on_cursor = block && (col == cursor_col || (c.cp == CELL_SPACER && col - 1 == cursor_col));
                 (_, bg, alpha, is_default) = self.cell_colors(t, c, on_cursor, selected(col));
             }
             if col == 0 {
@@ -773,15 +615,7 @@ impl Renderer {
             }
             if col == cols || bg != run_bg || alpha != run_alpha || is_default != run_default {
                 if !(under_bg && run_default) {
-                    fill_alpha(
-                        dst,
-                        run_bg,
-                        run_alpha,
-                        self.pad_x + run_start * cw,
-                        y,
-                        (col - run_start) * cw,
-                        ch,
-                    );
+                    fill_alpha(dst, run_bg, run_alpha, self.pad_x + run_start * cw, y, (col - run_start) * cw, ch);
                 }
                 (run_start, run_bg, run_alpha, run_default) = (col, bg, alpha, is_default);
             }
@@ -798,12 +632,7 @@ impl Renderer {
             }
             let on_cursor = block && col == cursor_col;
             let (mut fg, ..) = self.cell_colors(t, c, on_cursor, selected(col));
-            if col >= hover_from
-                && col < hover_to
-                && !selected(col)
-                && !on_cursor
-                && c.attrs & attr::INVISIBLE == 0
-            {
+            if col >= hover_from && col < hover_to && !selected(col) && !on_cursor && c.attrs & attr::INVISIBLE == 0 {
                 fg = t.link_fg;
             }
             let x = self.pad_x + col * cw;
@@ -864,13 +693,7 @@ impl Renderer {
 
     /// Draws what changed into `tgt` and appends the redrawn area to
     /// `damage` (row runs merged). Clears the term's dirty flags.
-    pub fn frame(
-        &mut self,
-        fonts: &Fonts,
-        t: &mut Term,
-        tgt: &Target,
-        damage: &mut Vec<DamageRect>,
-    ) {
+    pub fn frame(&mut self, fonts: &Fonts, t: &mut Term, tgt: &Target, damage: &mut Vec<DamageRect>) {
         // Text that moves placeholders also moves the images relative to them
         let images_changed = self.collect_frame_images(t);
         self.indexed = t.indexed_colors();
@@ -890,41 +713,18 @@ impl Renderer {
             || t.graphics.dirty; // images cover rows that aren't dirty
         if !full && tgt.prev != tgt.data.cast_const() {
             // SAFETY: the backend guarantees both hold stride * height bytes
-            unsafe {
-                std::ptr::copy_nonoverlapping(
-                    tgt.prev,
-                    tgt.data,
-                    (tgt.stride * tgt.height) as usize,
-                )
-            };
+            unsafe { std::ptr::copy_nonoverlapping(tgt.prev, tgt.data, (tgt.stride * tgt.height) as usize) };
         }
 
         // SAFETY: tgt.pix is a live image
         let format = unsafe { pixman_image_get_format(tgt.pix) };
-        self.frame_alpha = if format == PIXMAN_A8R8G8B8 {
-            self.bg_alpha
-        } else {
-            0xffff
-        };
+        self.frame_alpha = if format == PIXMAN_A8R8G8B8 { self.bg_alpha } else { 0xffff };
 
         if full {
-            fill_alpha(
-                tgt.pix,
-                default_bg(t),
-                self.frame_alpha,
-                0,
-                0,
-                tgt.width,
-                tgt.height,
-            );
+            fill_alpha(tgt.pix, default_bg(t), self.frame_alpha, 0, 0, tgt.width, tgt.height);
             t.graphics.redraw_all();
             t.grid().mark_all_dirty();
-            damage.push(DamageRect {
-                x: 0,
-                y: 0,
-                w: tgt.width,
-                h: tgt.height,
-            });
+            damage.push(DamageRect { x: 0, y: 0, w: tgt.width, h: tgt.height });
         }
 
         if let Some((first, last)) = t.graphics.stale_rows.take() {
@@ -962,12 +762,7 @@ impl Renderer {
             if full {
                 continue;
             }
-            let r = DamageRect {
-                x: self.pad_x,
-                y: self.pad_y + i * ch,
-                w: width,
-                h: ch,
-            };
+            let r = DamageRect { x: self.pad_x, y: self.pad_y + i * ch, w: width, h: ch };
             match damage.last_mut() {
                 Some(d) if d.x == r.x && d.w == r.w && d.y + d.h == r.y => d.h += ch,
                 _ => damage.push(r),
@@ -975,16 +770,7 @@ impl Renderer {
         }
 
         if self.bell_on {
-            fill_op(
-                PIXMAN_OP_OVER,
-                tgt.pix,
-                default_fg(t),
-                BELL_FLASH_ALPHA,
-                0,
-                0,
-                tgt.width,
-                tgt.height,
-            );
+            fill_op(PIXMAN_OP_OVER, tgt.pix, default_fg(t), BELL_FLASH_ALPHA, 0, 0, tgt.width, tgt.height);
         }
         self.last_bell_on = self.bell_on;
 
@@ -1015,10 +801,7 @@ mod tests {
     #[test]
     fn premultiply() {
         let c = to_pixman(0xff8000, 0x8000);
-        assert_eq!(
-            (c.red, c.green, c.blue, c.alpha),
-            (0x8000, 0x4040, 0, 0x8000)
-        );
+        assert_eq!((c.red, c.green, c.blue, c.alpha), (0x8000, 0x4040, 0, 0x8000));
         assert_eq!(blend_half(0xffffff, 0), 0x7f7f7f);
     }
 
@@ -1061,39 +844,20 @@ mod tests {
         let (w, h) = (4 * fonts.cell_width, 3 * fonts.cell_height);
         let mut px = vec![0u32; (w * h) as usize];
         // SAFETY: px outlives the image
-        let pix =
-            unsafe { pixman_image_create_bits(PIXMAN_X8R8G8B8, w, h, px.as_mut_ptr(), w * 4) };
+        let pix = unsafe { pixman_image_create_bits(PIXMAN_X8R8G8B8, w, h, px.as_mut_ptr(), w * 4) };
         let mut r = Renderer::new();
         let mut damage = Vec::new();
         let data: *mut u8 = px.as_mut_ptr().cast();
-        let tgt = Target {
-            pix,
-            width: w,
-            height: h,
-            stride: w * 4,
-            data,
-            prev: std::ptr::null(),
-        };
+        let tgt = Target { pix, width: w, height: h, stride: w * 4, data, prev: std::ptr::null() };
         r.frame(&fonts, &mut t, &tgt, &mut damage);
         assert_eq!(damage, [DamageRect { x: 0, y: 0, w, h }]);
-        assert!(
-            px.iter().any(|&p| p & 0xffffff == 0xdcdccc),
-            "box line drawn in the default fg"
-        );
+        assert!(px.iter().any(|&p| p & 0xffffff == 0xdcdccc), "box line drawn in the default fg");
 
         damage.clear();
         t.feed(b"\x1b[1;1Hx\x1b[2;1Hy");
         let tgt = Target { prev: data, ..tgt };
         r.frame(&fonts, &mut t, &tgt, &mut damage);
-        assert_eq!(
-            damage,
-            [DamageRect {
-                x: 0,
-                y: 0,
-                w,
-                h: 2 * fonts.cell_height
-            }]
-        );
+        assert_eq!(damage, [DamageRect { x: 0, y: 0, w, h: 2 * fonts.cell_height }]);
 
         // An image is drawn at its size in pixels, X/Y into the cell, and
         // deleting it redraws what it covered
@@ -1101,9 +865,7 @@ mod tests {
         t.feed(b"\x1b[?25l\x1b[H\x1b_Ga=T,C=1,f=24,s=2,v=1,X=3,Y=2,i=1;/wAA/wAA\x1b\\");
         let red = |px: &[u32]| -> Vec<i32> {
             let hits = px.iter().enumerate();
-            hits.filter(|(_, p)| **p & 0xffffff == 0xff0000)
-                .map(|(i, _)| i as i32)
-                .collect()
+            hits.filter(|(_, p)| **p & 0xffffff == 0xff0000).map(|(i, _)| i as i32).collect()
         };
         assert!(r.needed(&t));
         r.frame(&fonts, &mut t, &tgt, &mut damage);

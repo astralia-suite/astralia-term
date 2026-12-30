@@ -50,10 +50,7 @@ const TOKEN_PALETTE: u64 = 6;
 const TOKEN_ANIMATION: u64 = 7;
 
 fn now_ns() -> u64 {
-    let mut ts = libc::timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
+    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
     // SAFETY: ts outlives the call
     unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
     ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
@@ -179,11 +176,7 @@ impl App {
                 HostEvent::Title(t) => self.backend.set_title(&String::from_utf8_lossy(&t)),
                 // 'p' primary, 'c'/'s' clipboard, the OSC 52 target fallback
                 HostEvent::Clipboard(target, text) => {
-                    let t = if target == b'p' {
-                        SelectionTarget::Primary
-                    } else {
-                        SelectionTarget::Clipboard
-                    };
+                    let t = if target == b'p' { SelectionTarget::Primary } else { SelectionTarget::Clipboard };
                     self.backend.set_selection(t, &text);
                 }
                 // Visual bell: a repeated bell restarts the flash
@@ -220,8 +213,7 @@ impl App {
         }
         if self.term.modes.sync_updates != self.sync_armed {
             self.sync_armed = self.term.modes.sync_updates;
-            self.sync
-                .set(if self.sync_armed { SYNC_TIMEOUT_NS } else { 0 }, 0);
+            self.sync.set(if self.sync_armed { SYNC_TIMEOUT_NS } else { 0 }, 0);
         }
         self.animate();
     }
@@ -251,11 +243,7 @@ impl App {
                 // Unknown pids are xdg-open children
                 if let Some(pty) = self.pty.as_mut().filter(|p| p.pid == pid) {
                     pty.pid = -1;
-                    self.exit_code = if libc::WIFEXITED(status) {
-                        libc::WEXITSTATUS(status)
-                    } else {
-                        1
-                    };
+                    self.exit_code = if libc::WIFEXITED(status) { libc::WEXITSTATUS(status) } else { 1 };
                     self.quit = true;
                 }
             },
@@ -273,12 +261,7 @@ impl App {
         let rows = ((self.height - 2 * self.renderer.pad_y) / ch).max(1);
         let changed = cols != self.term.cols || rows != self.term.rows;
         if changed {
-            log_dbg!(
-                "main",
-                "resize: {}x{} px -> {cols}x{rows} cells",
-                self.width,
-                self.height
-            );
+            log_dbg!("main", "resize: {}x{} px -> {cols}x{rows} cells", self.width, self.height);
             self.term.resize(cols, rows);
         }
         if changed || force {
@@ -299,8 +282,7 @@ impl App {
         self.fonts = fonts;
         self.font_size = size;
         self.font_dpi = dpi;
-        self.term
-            .set_cell_size(self.fonts.cell_width, self.fonts.cell_height);
+        self.term.set_cell_size(self.fonts.cell_width, self.fonts.cell_height);
         self.apply_grid_size(true);
     }
 
@@ -335,23 +317,15 @@ impl App {
         let mods = ev.mods & !MOD_LOCKS;
         let ctrl_shift = mods == MOD_CTRL | MOD_SHIFT;
         if ctrl_shift && (ev.sym == 'C' as u32 || ev.sym == 'c' as u32) {
-            if let Some(text) = self
-                .term
-                .selection
-                .active
-                .then(|| self.term.selection_to_text())
-                .flatten()
-            {
-                self.backend
-                    .set_selection(SelectionTarget::Clipboard, text.as_bytes());
+            if let Some(text) = self.term.selection.active.then(|| self.term.selection_to_text()).flatten() {
+                self.backend.set_selection(SelectionTarget::Clipboard, text.as_bytes());
             }
             return true;
         }
         if (ctrl_shift && (ev.sym == 'V' as u32 || ev.sym == 'v' as u32))
             || (mods == MOD_SHIFT && ev.sym == sym::INSERT)
         {
-            self.backend
-                .request_paste(&self.ev, SelectionTarget::Clipboard);
+            self.backend.request_paste(&self.ev, SelectionTarget::Clipboard);
             return true;
         }
         false
@@ -364,12 +338,8 @@ impl App {
             return false;
         }
         let size = match ev.sym {
-            s if s == '+' as u32 || s == '=' as u32 || s == sym::KP_ADD => {
-                self.font_size + FONT_SIZE_STEP
-            }
-            s if s == '-' as u32 || s == '_' as u32 || s == sym::KP_SUBTRACT => {
-                self.font_size - FONT_SIZE_STEP
-            }
+            s if s == '+' as u32 || s == '=' as u32 || s == sym::KP_ADD => self.font_size + FONT_SIZE_STEP,
+            s if s == '-' as u32 || s == '_' as u32 || s == sym::KP_SUBTRACT => self.font_size - FONT_SIZE_STEP,
             s if s == '0' as u32 || s == ')' as u32 || s == sym::KP_0 => self.font_base_size,
             _ => return false,
         };
@@ -404,36 +374,18 @@ impl App {
         let was = self.term.link_hover.active;
         self.term.url_hover(self.pointer.row, self.pointer.col);
         if self.term.link_hover.active != was {
-            self.backend
-                .set_cursor_shape(if self.term.link_hover.active {
-                    CursorShape::Pointer
-                } else {
-                    CursorShape::Text
-                });
+            self.backend.set_cursor_shape(if self.term.link_hover.active {
+                CursorShape::Pointer
+            } else {
+                CursorShape::Text
+            });
         }
     }
 
-    fn mouse_report(
-        &mut self,
-        button: u32,
-        pressed: bool,
-        motion: bool,
-        col: i32,
-        row: i32,
-        mods: u8,
-    ) {
+    fn mouse_report(&mut self, button: u32, pressed: bool, motion: bool, col: i32, row: i32, mods: u8) {
         let mut seq = std::mem::take(&mut self.seq);
         seq.clear();
-        input::mouse_encode(
-            button,
-            pressed,
-            motion,
-            col,
-            row,
-            mods,
-            self.term.modes.mouse_sgr,
-            &mut seq,
-        );
+        input::mouse_encode(button, pressed, motion, col, row, mods, self.term.modes.mouse_sgr, &mut seq);
         if !motion && !seq.is_empty() {
             self.term.scroll_view_reset();
         }
@@ -476,14 +428,12 @@ impl App {
             (1, true) => {
                 let ns = now_ns();
                 let cell = GridPoint { row, col };
-                self.click_count = if self.click_count > 0
-                    && ns - self.last_click_ns < DOUBLE_CLICK_NS
-                    && cell == self.last_click
-                {
-                    self.click_count % 3 + 1
-                } else {
-                    1
-                };
+                self.click_count =
+                    if self.click_count > 0 && ns - self.last_click_ns < DOUBLE_CLICK_NS && cell == self.last_click {
+                        self.click_count % 3 + 1
+                    } else {
+                        1
+                    };
                 self.last_click = cell;
                 self.last_click_ns = ns;
                 let kind = match self.click_count {
@@ -495,9 +445,7 @@ impl App {
                 self.term.selection_start(col, r, kind);
             }
             (1, false) => self.term.selection_finish(),
-            (2, true) => self
-                .backend
-                .request_paste(&self.ev, SelectionTarget::Primary),
+            (2, true) => self.backend.request_paste(&self.ev, SelectionTarget::Primary),
             _ => {}
         }
     }
@@ -530,24 +478,10 @@ impl App {
         seq.clear();
         if modes.mouse_mode != MouseMode::Off {
             for _ in 0..steps_y.abs() {
-                input::wheel_encode(
-                    if steps_y > 0 { 1 } else { 0 },
-                    col,
-                    row,
-                    mods,
-                    modes.mouse_sgr,
-                    &mut seq,
-                );
+                input::wheel_encode(if steps_y > 0 { 1 } else { 0 }, col, row, mods, modes.mouse_sgr, &mut seq);
             }
             for _ in 0..steps_x.abs() {
-                input::wheel_encode(
-                    if steps_x > 0 { 3 } else { 2 },
-                    col,
-                    row,
-                    mods,
-                    modes.mouse_sgr,
-                    &mut seq,
-                );
+                input::wheel_encode(if steps_x > 0 { 3 } else { 2 }, col, row, mods, modes.mouse_sgr, &mut seq);
             }
         } else if modes.alt_screen {
             if modes.mouse_alt_scroll {
@@ -575,10 +509,7 @@ impl App {
             buf.extend_from_slice(text);
             buf.extend_from_slice(b"\x1b[201~");
         } else {
-            buf.extend(
-                text.iter()
-                    .filter(|&&c| c >= 0x20 || c == b'\t' || c == b'\n'),
-            );
+            buf.extend(text.iter().filter(|&&c| c >= 0x20 || c == b'\t' || c == b'\n'));
         }
         self.pty_write(&buf);
     }
@@ -615,20 +546,8 @@ impl App {
             }
             BackendEvent::Close => self.quit = true,
             BackendEvent::Motion { x, y, mods } => self.pointer_motion(x, y, mods),
-            BackendEvent::Button {
-                button,
-                pressed,
-                x,
-                y,
-                mods,
-            } => self.pointer_button(button, pressed, x, y, mods),
-            BackendEvent::Scroll {
-                steps_x,
-                steps_y,
-                x,
-                y,
-                mods,
-            } => self.scroll(steps_x, steps_y, x, y, mods),
+            BackendEvent::Button { button, pressed, x, y, mods } => self.pointer_button(button, pressed, x, y, mods),
+            BackendEvent::Scroll { steps_x, steps_y, x, y, mods } => self.scroll(steps_x, steps_y, x, y, mods),
             BackendEvent::Paste(text) => self.paste(&text),
             BackendEvent::SelectionLost(SelectionTarget::Primary) => self.term.selection_clear(),
             BackendEvent::SelectionLost(SelectionTarget::Clipboard) => {}
@@ -656,8 +575,7 @@ impl App {
             self.update_link_hover(); // the text under a still pointer may have changed
         }
         self.damage.clear();
-        self.renderer
-            .frame(&self.fonts, &mut self.term, &tgt, &mut self.damage);
+        self.renderer.frame(&self.fonts, &mut self.term, &tgt, &mut self.damage);
         self.frame_ready = false;
         self.backend.commit(&self.damage);
         self.animate(); // only images that were drawn count
@@ -689,13 +607,8 @@ impl App {
             OwnedFd::from_raw_fd(fd)
         };
         // SAFETY: cdir outlives the call
-        if unsafe {
-            libc::inotify_add_watch(
-                fd.as_raw_fd(),
-                cdir.as_ptr(),
-                libc::IN_MOVED_TO | libc::IN_CLOSE_WRITE,
-            )
-        } < 0
+        if unsafe { libc::inotify_add_watch(fd.as_raw_fd(), cdir.as_ptr(), libc::IN_MOVED_TO | libc::IN_CLOSE_WRITE) }
+            < 0
         {
             return;
         }
@@ -713,16 +626,11 @@ impl App {
         let mut buf = [0u64; 512]; // aligned for inotify_event
         loop {
             // SAFETY: reads into a live buffer
-            let n =
-                unsafe { libc::read(fd.as_raw_fd(), buf.as_mut_ptr().cast(), size_of_val(&buf)) };
+            let n = unsafe { libc::read(fd.as_raw_fd(), buf.as_mut_ptr().cast(), size_of_val(&buf)) };
             if n <= 0 {
                 break;
             }
-            let bytes: Vec<u8> = buf
-                .iter()
-                .flat_map(|w| w.to_ne_bytes())
-                .take(n as usize)
-                .collect();
+            let bytes: Vec<u8> = buf.iter().flat_map(|w| w.to_ne_bytes()).take(n as usize).collect();
             changed |= inotify_names_match(&bytes, name.as_bytes());
         }
         if changed {
@@ -780,8 +688,7 @@ fn inotify_names_match(bytes: &[u8], name: &[u8]) -> bool {
     let mut p = 0;
     let mut found = false;
     while p + HDR <= bytes.len() {
-        let field =
-            |o: usize| u32::from_ne_bytes(bytes[p + o..p + o + 4].try_into().unwrap_or_default());
+        let field = |o: usize| u32::from_ne_bytes(bytes[p + o..p + o + 4].try_into().unwrap_or_default());
         let (mask, len) = (field(4), field(12) as usize);
         let raw = bytes.get(p + HDR..p + HDR + len).unwrap_or(&[]);
         let ev_name = raw.split(|&b| b == 0).next().unwrap_or(&[]);
@@ -796,20 +703,15 @@ fn inotify_names_match(bytes: &[u8], name: &[u8]) -> bool {
 /// Fire-and-forget xdg-open of an allow-listed URI: it came from whatever
 /// wrote to the pty. SIGCHLD reaps the child.
 fn open_url(uri: &str) {
-    let allowed = astralia::term::url::SCHEMES
-        .iter()
-        .any(|s| uri.len() >= s.len() && uri[..s.len()].eq_ignore_ascii_case(s));
+    let allowed =
+        astralia::term::url::SCHEMES.iter().any(|s| uri.len() >= s.len() && uri[..s.len()].eq_ignore_ascii_case(s));
     if !allowed {
         log_warn!("main", "not opening link with unsupported scheme");
         return;
     }
     use std::process::{Command, Stdio};
-    if let Err(e) = Command::new("xdg-open")
-        .arg(uri)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
+    if let Err(e) =
+        Command::new("xdg-open").arg(uri).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
     {
         log_warn!("main", "cannot run xdg-open: {e}");
     }
@@ -824,11 +726,7 @@ fn log_to_state_file() {
         return;
     }
     use std::os::unix::fs::OpenOptionsExt;
-    let Ok(f) = std::fs::OpenOptions::new()
-        .append(true)
-        .create(true)
-        .mode(0o600)
-        .open(dir.join("astralia-term.log"))
+    let Ok(f) = std::fs::OpenOptions::new().append(true).create(true).mode(0o600).open(dir.join("astralia-term.log"))
     else {
         return;
     };
@@ -845,10 +743,7 @@ fn ensure_utf8_locale() {
             return;
         }
         if libc::setlocale(libc::LC_CTYPE, c"C.UTF-8".as_ptr()).is_null() {
-            log_warn!(
-                "main",
-                "no UTF-8 locale available; wide characters may render wrong"
-            );
+            log_warn!("main", "no UTF-8 locale available; wide characters may render wrong");
         }
     }
 }
@@ -876,16 +771,8 @@ struct Options {
 /// getopt_long with `+`: options stop at `-e` or the first non-option.
 // ponytail: no clustered short flags (-Fd); add if anyone types them
 fn parse_args(args: Vec<OsString>) -> Result<Options, i32> {
-    let prog = args
-        .first()
-        .map(|a| a.to_string_lossy().into_owned())
-        .unwrap_or_else(|| APP_ID.into());
-    let mut o = Options {
-        font: DEFAULT_FONT.into(),
-        backend: None,
-        foreground: false,
-        cmd: None,
-    };
+    let prog = args.first().map(|a| a.to_string_lossy().into_owned()).unwrap_or_else(|| APP_ID.into());
+    let mut o = Options { font: DEFAULT_FONT.into(), backend: None, foreground: false, cmd: None };
     let mut it = args.into_iter().skip(1).peekable();
     while let Some(arg) = it.peek().map(|a| a.to_string_lossy().into_owned()) {
         if !arg.starts_with('-') || arg == "-" {
@@ -897,9 +784,7 @@ fn parse_args(args: Vec<OsString>) -> Result<Options, i32> {
         }
         let (key, inline) = match arg.split_once('=') {
             Some((k, v)) if k.starts_with("--") => (k.to_string(), Some(v.to_string())),
-            _ if !arg.starts_with("--") && arg.len() > 2 => {
-                (arg[..2].to_string(), Some(arg[2..].to_string()))
-            }
+            _ if !arg.starts_with("--") && arg.len() > 2 => (arg[..2].to_string(), Some(arg[2..].to_string())),
             _ => (arg.clone(), None),
         };
         let value = |it: &mut std::iter::Peekable<_>| -> Result<String, i32> {
@@ -953,8 +838,7 @@ fn run(opts: Options) -> i32 {
         Ok(s) => s,
         Err(e) => return fail("failed to set up signals", e),
     };
-    let (Ok(blink), Ok(sync), Ok(bell), Ok(animation)) =
-        (Timer::new(), Timer::new(), Timer::new(), Timer::new())
+    let (Ok(blink), Ok(sync), Ok(bell), Ok(animation)) = (Timer::new(), Timer::new(), Timer::new(), Timer::new())
     else {
         log_err!("main", "failed to create timers");
         return 1;
@@ -985,15 +869,8 @@ fn run(opts: Options) -> i32 {
     term.set_cell_size(fonts.cell_width, fonts.cell_height);
 
     let mut bev = Vec::new();
-    let backend = match Backend::connect(
-        opts.backend.as_deref(),
-        &ev,
-        width,
-        height,
-        APP_ID,
-        "astralia-term",
-        &mut bev,
-    ) {
+    let backend = match Backend::connect(opts.backend.as_deref(), &ev, width, height, APP_ID, "astralia-term", &mut bev)
+    {
         Ok(b) => b,
         Err(e) => {
             log_err!("main", "{e}");
@@ -1049,14 +926,7 @@ fn run(opts: Options) -> i32 {
 
     let (cw, ch) = (app.fonts.cell_width, app.fonts.cell_height);
     let (cols, rows) = (app.term.cols, app.term.rows);
-    let pty = match Pty::spawn(
-        opts.cmd.as_deref(),
-        "xterm-256color",
-        cols,
-        rows,
-        cols * cw,
-        rows * ch,
-    ) {
+    let pty = match Pty::spawn(opts.cmd.as_deref(), "xterm-256color", cols, rows, cols * cw, rows * ch) {
         Ok(p) => p,
         Err(e) => return fail("failed to spawn the shell", e),
     };
@@ -1133,26 +1003,13 @@ mod tests {
 
     #[test]
     fn options() {
-        let o = parse_args(args(&[
-            "at",
-            "-f",
-            "mono:size=9",
-            "--backend=x11",
-            "-F",
-            "-e",
-            "htop",
-            "-d",
-        ]))
-        .ok()
-        .unwrap();
+        let o = parse_args(args(&["at", "-f", "mono:size=9", "--backend=x11", "-F", "-e", "htop", "-d"])).ok().unwrap();
         assert_eq!(o.font, "mono:size=9");
         assert_eq!(o.backend.as_deref(), Some("x11"));
         assert!(o.foreground);
         assert_eq!(o.cmd, Some(args(&["htop", "-d"])));
 
-        let o = parse_args(args(&["at", "-fmono", "vim", "-F"]))
-            .ok()
-            .unwrap();
+        let o = parse_args(args(&["at", "-fmono", "vim", "-F"])).ok().unwrap();
         assert_eq!(o.font, "mono");
         assert!(!o.foreground);
         assert_eq!(o.cmd, Some(args(&["vim", "-F"])));
@@ -1164,10 +1021,7 @@ mod tests {
     #[test]
     fn inotify_parse() {
         let mut b = Vec::new();
-        for (mask, name) in [
-            (libc::IN_CLOSE_WRITE, &b"other\0\0\0"[..]),
-            (libc::IN_MOVED_TO, &b"palette\0"[..]),
-        ] {
+        for (mask, name) in [(libc::IN_CLOSE_WRITE, &b"other\0\0\0"[..]), (libc::IN_MOVED_TO, &b"palette\0"[..])] {
             for v in [1u32, mask, 0, name.len() as u32] {
                 b.extend_from_slice(&v.to_ne_bytes());
             }

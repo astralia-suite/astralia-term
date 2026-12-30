@@ -15,9 +15,7 @@ fn parse_long(s: &[u8]) -> Option<i64> {
     if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
         return None;
     }
-    let v = digits.iter().fold(0i64, |v, &d| {
-        v.saturating_mul(10).saturating_add((d - b'0') as i64)
-    });
+    let v = digits.iter().fold(0i64, |v, &d| v.saturating_mul(10).saturating_add((d - b'0') as i64));
     Some(if neg { -v } else { v })
 }
 
@@ -69,15 +67,7 @@ fn next_field(s: &[u8]) -> (&[u8], Option<&[u8]>) {
 impl Term {
     fn reply_color(&mut self, bel: bool, prefix: &str, rgb: u32) {
         let (r, g, b) = ((rgb >> 16) & 0xff, (rgb >> 8) & 0xff, rgb & 0xff);
-        self.reply_st(
-            bel,
-            &format!(
-                "\x1b]{prefix};rgb:{:04x}/{:04x}/{:04x}",
-                r * 257,
-                g * 257,
-                b * 257
-            ),
-        );
+        self.reply_st(bel, &format!("\x1b]{prefix};rgb:{:04x}/{:04x}/{:04x}", r * 257, g * 257, b * 257));
     }
 
     fn osc_palette(&mut self, mut args: Option<&[u8]>, bel: bool) {
@@ -156,11 +146,7 @@ impl Term {
             log_dbg!("osc", "OSC 52 clipboard read denied");
             return;
         }
-        let target = targets
-            .iter()
-            .copied()
-            .find(|c| b"cps".contains(c))
-            .unwrap_or(b'c');
+        let target = targets.iter().copied().find(|c| b"cps".contains(c)).unwrap_or(b'c');
         match base64::decode(data) {
             Some(text) => self.events.push(HostEvent::Clipboard(target, text)),
             None => log_dbg!("osc", "OSC 52: invalid base64"),

@@ -6,9 +6,7 @@
 //! Everything else is released by the compositor when the connection closes.
 use super::{BackendEvent, CursorShape, Keyboard, SelectionTarget, TOKEN_BASE};
 use crate::event_loop::{EPOLLIN, EventLoop, Timer};
-use crate::render::ffi::{
-    PIXMAN_A8R8G8B8, pixman_image_create_bits, pixman_image_t, pixman_image_unref,
-};
+use crate::render::ffi::{PIXMAN_A8R8G8B8, pixman_image_create_bits, pixman_image_t, pixman_image_unref};
 use crate::render::{DamageRect, Target};
 use astralia::input::KeyAction;
 use astralia::{log_err, log_info, log_warn};
@@ -31,9 +29,7 @@ use wayland_client::protocol::{
     wl_shm_pool::WlShmPool,
     wl_surface::WlSurface,
 };
-use wayland_client::{
-    Connection, Dispatch, EventQueue, QueueHandle, WEnum, delegate_noop, event_created_child,
-};
+use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, WEnum, delegate_noop, event_created_child};
 use wayland_protocols::wp::cursor_shape::v1::client::{
     wp_cursor_shape_device_v1::{Shape, WpCursorShapeDeviceV1},
     wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
@@ -48,9 +44,7 @@ use wayland_protocols::wp::primary_selection::zv1::client::{
     zwp_primary_selection_offer_v1::ZwpPrimarySelectionOfferV1,
     zwp_primary_selection_source_v1::{self, ZwpPrimarySelectionSourceV1},
 };
-use wayland_protocols::wp::viewporter::client::{
-    wp_viewport::WpViewport, wp_viewporter::WpViewporter,
-};
+use wayland_protocols::wp::viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter};
 use wayland_protocols::xdg::decoration::zv1::client::{
     zxdg_decoration_manager_v1::ZxdgDecorationManagerV1,
     zxdg_toplevel_decoration_v1::{Mode, ZxdgToplevelDecorationV1},
@@ -87,37 +81,20 @@ struct ShmBuf {
 }
 
 impl ShmBuf {
-    fn new(
-        shm: &WlShm,
-        qh: &QueueHandle<State>,
-        slot: usize,
-        width: i32,
-        height: i32,
-    ) -> Option<ShmBuf> {
+    fn new(shm: &WlShm, qh: &QueueHandle<State>, slot: usize, width: i32, height: i32) -> Option<ShmBuf> {
         let stride = width * 4;
         let size = stride as usize * height as usize;
         // SAFETY: plain syscalls; the fd is owned from here on, and the
         // mapping stays alive until drop
         unsafe {
-            let fd = libc::memfd_create(
-                c"astralia-wl-shm".as_ptr(),
-                libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING,
-            );
+            let fd = libc::memfd_create(c"astralia-wl-shm".as_ptr(), libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING);
             if fd < 0 {
-                log_err!(
-                    "wayland",
-                    "memfd_create failed: {}",
-                    std::io::Error::last_os_error()
-                );
+                log_err!("wayland", "memfd_create failed: {}", std::io::Error::last_os_error());
                 return None;
             }
             let fd = OwnedFd::from_raw_fd(fd);
             if libc::ftruncate(fd.as_raw_fd(), size as libc::off_t) < 0 {
-                log_err!(
-                    "wayland",
-                    "ftruncate failed: {}",
-                    std::io::Error::last_os_error()
-                );
+                log_err!("wayland", "ftruncate failed: {}", std::io::Error::last_os_error());
                 return None;
             }
             let data = libc::mmap(
@@ -129,27 +106,14 @@ impl ShmBuf {
                 0,
             );
             if data == libc::MAP_FAILED {
-                log_err!(
-                    "wayland",
-                    "mmap failed: {}",
-                    std::io::Error::last_os_error()
-                );
+                log_err!("wayland", "mmap failed: {}", std::io::Error::last_os_error());
                 return None;
             }
             let pool: WlShmPool = shm.create_pool(fd.as_fd(), size as i32, qh, ());
-            let wl =
-                pool.create_buffer(0, width, height, stride, wl_shm::Format::Argb8888, qh, slot);
+            let wl = pool.create_buffer(0, width, height, stride, wl_shm::Format::Argb8888, qh, slot);
             pool.destroy();
             let pix = pixman_image_create_bits(PIXMAN_A8R8G8B8, width, height, data.cast(), stride);
-            Some(ShmBuf {
-                wl,
-                data: data.cast(),
-                size,
-                width,
-                height,
-                pix,
-                busy: false,
-            })
+            Some(ShmBuf { wl, data: data.cast(), size, width, height, pix, busy: false })
         }
     }
 }
@@ -252,11 +216,7 @@ impl State {
         if let Some(dev) = &self.cursor_shape_device {
             dev.set_shape(
                 self.enter_serial,
-                if self.shape == CursorShape::Pointer {
-                    Shape::Pointer
-                } else {
-                    Shape::Text
-                },
+                if self.shape == CursorShape::Pointer { Shape::Pointer } else { Shape::Text },
             );
         }
     }
@@ -315,8 +275,8 @@ impl Wayland {
         title: &str,
         out: &mut Vec<BackendEvent>,
     ) -> Result<Wayland, String> {
-        let conn = Connection::connect_to_env()
-            .map_err(|e| format!("failed to connect to the Wayland compositor: {e}"))?;
+        let conn =
+            Connection::connect_to_env().map_err(|e| format!("failed to connect to the Wayland compositor: {e}"))?;
         let mut queue = conn.new_event_queue();
         let qh = queue.handle();
         let repeat = Timer::new().map_err(|e| format!("failed to create the repeat timer: {e}"))?;
@@ -369,13 +329,11 @@ impl Wayland {
         };
 
         let rt = |q: &mut EventQueue<State>, st: &mut State| {
-            q.roundtrip(st)
-                .map_err(|e| format!("Wayland roundtrip failed: {e}"))
+            q.roundtrip(st).map_err(|e| format!("Wayland roundtrip failed: {e}"))
         };
         conn.display().get_registry(&qh, ());
         rt(&mut queue, &mut st)?; // globals
-        let (Some(compositor), Some(wm_base), true) =
-            (st.compositor.clone(), st.wm_base.clone(), st.shm.is_some())
+        let (Some(compositor), Some(wm_base), true) = (st.compositor.clone(), st.wm_base.clone(), st.shm.is_some())
         else {
             return Err("compositor lacks wl_compositor v4, wl_shm or xdg_wm_base".into());
         };
@@ -387,15 +345,11 @@ impl Wayland {
 
         let surface = compositor.create_surface(&qh, ());
         let (viewport, fractional_scale) = match (&st.viewporter, &st.fractional_scale_manager) {
-            (Some(vp), Some(fs)) => (
-                Some(vp.get_viewport(&surface, &qh, ())),
-                Some(fs.get_fractional_scale(&surface, &qh, ())),
-            ),
+            (Some(vp), Some(fs)) => {
+                (Some(vp.get_viewport(&surface, &qh, ())), Some(fs.get_fractional_scale(&surface, &qh, ())))
+            }
             _ => {
-                log_warn!(
-                    "wayland",
-                    "no fractional-scale/viewporter; rendering at scale 1.0"
-                );
+                log_warn!("wayland", "no fractional-scale/viewporter; rendering at scale 1.0");
                 (None, None)
             }
         };
@@ -409,18 +363,12 @@ impl Wayland {
             d
         });
         if decoration.is_none() {
-            log_warn!(
-                "wayland",
-                "no xdg-decoration; window will have no decorations"
-            );
+            log_warn!("wayland", "no xdg-decoration; window will have no decorations");
         }
         // Initial commit without a buffer; the compositor answers with configure
         surface.commit();
 
-        let reg = |fd, token| {
-            ev.add(fd, EPOLLIN, token)
-                .map_err(|e| format!("failed to watch the Wayland fds: {e}"))
-        };
+        let reg = |fd, token| ev.add(fd, EPOLLIN, token).map_err(|e| format!("failed to watch the Wayland fds: {e}"));
         reg(conn.as_fd().as_raw_fd(), TOKEN_DISPLAY)?;
         reg(st.repeat.fd(), TOKEN_REPEAT)?;
 
@@ -518,21 +466,14 @@ impl Wayland {
         }
         // Size change: drop every buffer
         for slot in st.bufs.iter_mut() {
-            if slot
-                .as_ref()
-                .is_some_and(|b| b.width != width || b.height != height)
-            {
+            if slot.as_ref().is_some_and(|b| b.width != width || b.height != height) {
                 *slot = None;
             }
         }
         if self.last.is_some_and(|i| st.bufs[i].is_none()) {
             self.last = None;
         }
-        let i = match st
-            .bufs
-            .iter()
-            .position(|b| b.as_ref().is_some_and(|b| !b.busy))
-        {
+        let i = match st.bufs.iter().position(|b| b.as_ref().is_some_and(|b| !b.busy)) {
             Some(i) => i,
             None => {
                 let i = st.bufs.iter().position(Option::is_none)?;
@@ -545,18 +486,8 @@ impl Wayland {
             return None;
         }
         self.acquired = Some(i);
-        let prev = self
-            .last
-            .and_then(|l| st.bufs[l].as_ref())
-            .map_or(std::ptr::null(), |p| p.data.cast_const());
-        Some(Target {
-            pix: b.pix,
-            width,
-            height,
-            stride: width * 4,
-            data: b.data,
-            prev,
-        })
+        let prev = self.last.and_then(|l| st.bufs[l].as_ref()).map_or(std::ptr::null(), |p| p.data.cast_const());
+        Some(Target { pix: b.pix, width, height, stride: width * 4, data: b.data, prev })
     }
 
     pub fn commit(&mut self, damage: &[DamageRect]) {
@@ -606,8 +537,7 @@ impl Wayland {
                 st.clipboard_source = Some(src);
             }
             SelectionTarget::Primary => {
-                let (Some(dev), Some(m)) = (&st.primary_device, &st.primary_selection_manager)
-                else {
+                let (Some(dev), Some(m)) = (&st.primary_device, &st.primary_selection_manager) else {
                     return;
                 };
                 let src = m.create_source(&self.qh, ());
@@ -625,11 +555,7 @@ impl Wayland {
         let mut fds = [0; 2];
         // SAFETY: fds receives two new descriptors, owned below
         if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } < 0 {
-            log_err!(
-                "wayland",
-                "pipe2 failed: {}",
-                std::io::Error::last_os_error()
-            );
+            log_err!("wayland", "pipe2 failed: {}", std::io::Error::last_os_error());
             return;
         }
         let (rd, wr) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
@@ -652,8 +578,7 @@ impl Wayland {
 
     fn paste_ready(&mut self, out: &mut Vec<BackendEvent>) {
         let Some(fd) = &self.paste_fd else { return };
-        let mut f =
-            std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(fd.as_raw_fd()) });
+        let mut f = std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(fd.as_raw_fd()) });
         let mut buf = [0u8; 4096];
         loop {
             match f.read(&mut buf) {
@@ -661,7 +586,7 @@ impl Wayland {
                 Ok(n) => self.paste_buf.extend_from_slice(&buf[..n]),
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return, // more later
-                Err(_) => break, // the transfer is over either way
+                Err(_) => break,                                                // the transfer is over either way
             }
         }
         self.paste_fd = None; // closing also drops it from epoll
@@ -682,35 +607,22 @@ impl Dispatch<WlRegistry, ()> for State {
         _: &Connection,
         qh: &QueueHandle<Self>,
     ) {
-        let wl_registry::Event::Global {
-            name,
-            interface,
-            version,
-        } = event
-        else {
+        let wl_registry::Event::Global { name, interface, version } = event else {
             return;
         };
         match interface.as_str() {
             "wl_compositor" if version >= 4 => st.compositor = Some(reg.bind(name, 4, qh, ())),
             "wl_shm" => st.shm = Some(reg.bind(name, 1, qh, ())),
             // first seat only; v5 for release requests, v8 for axis_value120
-            "wl_seat" if st.seat.is_none() && version >= 5 => {
-                st.seat = Some(reg.bind(name, version.min(8), qh, ()))
-            }
+            "wl_seat" if st.seat.is_none() && version >= 5 => st.seat = Some(reg.bind(name, version.min(8), qh, ())),
             "xdg_wm_base" => st.wm_base = Some(reg.bind(name, version.min(5), qh, ())),
             "zxdg_decoration_manager_v1" => st.decoration_manager = Some(reg.bind(name, 1, qh, ())),
-            "wp_cursor_shape_manager_v1" => {
-                st.cursor_shape_manager = Some(reg.bind(name, 1, qh, ()))
-            }
+            "wp_cursor_shape_manager_v1" => st.cursor_shape_manager = Some(reg.bind(name, 1, qh, ())),
             "wp_viewporter" => st.viewporter = Some(reg.bind(name, 1, qh, ())),
-            "wp_fractional_scale_manager_v1" => {
-                st.fractional_scale_manager = Some(reg.bind(name, 1, qh, ()))
-            }
+            "wp_fractional_scale_manager_v1" => st.fractional_scale_manager = Some(reg.bind(name, 1, qh, ())),
             // v1 only: no drag-and-drop, so no v3 action negotiation
             "wl_data_device_manager" => st.data_device_manager = Some(reg.bind(name, 1, qh, ())),
-            "zwp_primary_selection_device_manager_v1" => {
-                st.primary_selection_manager = Some(reg.bind(name, 1, qh, ()))
-            }
+            "zwp_primary_selection_device_manager_v1" => st.primary_selection_manager = Some(reg.bind(name, 1, qh, ())),
             _ => {}
         }
     }
@@ -752,14 +664,7 @@ impl Dispatch<WlBuffer, usize> for State {
 }
 
 impl Dispatch<WlCallback, ()> for State {
-    fn event(
-        st: &mut Self,
-        _: &WlCallback,
-        event: wl_callback::Event,
-        _: &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
+    fn event(st: &mut Self, _: &WlCallback, event: wl_callback::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         if let wl_callback::Event::Done { .. } = event {
             st.frame_cb = None;
             st.out.push(BackendEvent::Frame);
@@ -770,14 +675,7 @@ impl Dispatch<WlCallback, ()> for State {
 // ---- xdg-shell ----
 
 impl Dispatch<XdgWmBase, ()> for State {
-    fn event(
-        _: &mut Self,
-        wm: &XdgWmBase,
-        event: xdg_wm_base::Event,
-        _: &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
+    fn event(_: &mut Self, wm: &XdgWmBase, event: xdg_wm_base::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         if let xdg_wm_base::Event::Ping { serial } = event {
             wm.pong(serial);
         }
@@ -807,37 +705,19 @@ impl Dispatch<XdgToplevel, ()> for State {
 /// `xdg_surface.configure` ends a configure sequence: ack it, then the next
 /// commit carries a buffer of the new size.
 impl Dispatch<XdgSurface, ()> for State {
-    fn event(
-        st: &mut Self,
-        xs: &XdgSurface,
-        event: xdg_surface::Event,
-        _: &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
+    fn event(st: &mut Self, xs: &XdgSurface, event: xdg_surface::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         let xdg_surface::Event::Configure { serial } = event else {
             return;
         };
         xs.ack_configure(serial);
-        let width = if st.pending_width > 0 {
-            st.pending_width
-        } else {
-            st.width
-        };
-        let height = if st.pending_height > 0 {
-            st.pending_height
-        } else {
-            st.height
-        };
+        let width = if st.pending_width > 0 { st.pending_width } else { st.width };
+        let height = if st.pending_height > 0 { st.pending_height } else { st.height };
         if !st.configured || width != st.width || height != st.height {
             st.configured = true;
             st.width = width;
             st.height = height;
             let (w, h) = (st.to_pixels(width), st.to_pixels(height));
-            st.out.push(BackendEvent::Configure {
-                width: w,
-                height: h,
-            });
+            st.out.push(BackendEvent::Configure { width: w, height: h });
         }
         st.frame_if_idle();
     }
@@ -865,10 +745,7 @@ impl Dispatch<WpFractionalScaleV1, ()> for State {
         st.out.push(BackendEvent::Scale(scale));
         if st.configured {
             let (w, h) = (st.to_pixels(st.width), st.to_pixels(st.height));
-            st.out.push(BackendEvent::Configure {
-                width: w,
-                height: h,
-            });
+            st.out.push(BackendEvent::Configure { width: w, height: h });
             st.frame_if_idle();
         }
     }
@@ -877,18 +754,8 @@ impl Dispatch<WpFractionalScaleV1, ()> for State {
 // ---- seat, keyboard, pointer ----
 
 impl Dispatch<WlSeat, ()> for State {
-    fn event(
-        st: &mut Self,
-        seat: &WlSeat,
-        event: wl_seat::Event,
-        _: &(),
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-    ) {
-        let wl_seat::Event::Capabilities {
-            capabilities: WEnum::Value(caps),
-        } = event
-        else {
+    fn event(st: &mut Self, seat: &WlSeat, event: wl_seat::Event, _: &(), _: &Connection, qh: &QueueHandle<Self>) {
+        let wl_seat::Event::Capabilities { capabilities: WEnum::Value(caps) } = event else {
             return;
         };
         let has_kbd = caps.contains(wl_seat::Capability::Keyboard);
@@ -903,10 +770,7 @@ impl Dispatch<WlSeat, ()> for State {
         let has_ptr = caps.contains(wl_seat::Capability::Pointer);
         if has_ptr && st.pointer.is_none() {
             let p = seat.get_pointer(qh, ());
-            st.cursor_shape_device = st
-                .cursor_shape_manager
-                .as_ref()
-                .map(|m| m.get_pointer(&p, qh, ()));
+            st.cursor_shape_device = st.cursor_shape_manager.as_ref().map(|m| m.get_pointer(&p, qh, ()));
             st.pointer = Some(p);
         } else if !has_ptr {
             if let Some(d) = st.cursor_shape_device.take() {
@@ -920,20 +784,9 @@ impl Dispatch<WlSeat, ()> for State {
 }
 
 impl Dispatch<WlKeyboard, ()> for State {
-    fn event(
-        st: &mut Self,
-        _: &WlKeyboard,
-        event: wl_keyboard::Event,
-        _: &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
+    fn event(st: &mut Self, _: &WlKeyboard, event: wl_keyboard::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         match event {
-            wl_keyboard::Event::Keymap {
-                format: WEnum::Value(wl_keyboard::KeymapFormat::XkbV1),
-                fd,
-                size,
-            } => {
+            wl_keyboard::Event::Keymap { format: WEnum::Value(wl_keyboard::KeymapFormat::XkbV1), fd, size } => {
                 // SAFETY: the compositor's keymap fd, mapped privately by xkbcommon
                 let km = unsafe {
                     xkb::Keymap::new_from_fd(
@@ -960,9 +813,7 @@ impl Dispatch<WlKeyboard, ()> for State {
                 }
                 st.out.push(BackendEvent::Focus(false));
             }
-            wl_keyboard::Event::Key {
-                serial, key, state, ..
-            } => {
+            wl_keyboard::Event::Key { serial, key, state, .. } => {
                 st.last_serial = serial;
                 if st.xkb.is_none() {
                     return;
@@ -976,25 +827,13 @@ impl Dispatch<WlKeyboard, ()> for State {
                     return;
                 }
                 st.emit_key(code, KeyAction::Press);
-                let repeats = st
-                    .xkb
-                    .as_ref()
-                    .is_some_and(|k| k.keymap.key_repeats(xkb::Keycode::new(code)));
+                let repeats = st.xkb.as_ref().is_some_and(|k| k.keymap.key_repeats(xkb::Keycode::new(code)));
                 if st.repeat_rate > 0 && repeats {
                     st.repeat_key = code;
-                    st.repeat.set(
-                        st.repeat_delay.max(1) as u64 * 1_000_000,
-                        1_000_000_000 / st.repeat_rate as u64,
-                    );
+                    st.repeat.set(st.repeat_delay.max(1) as u64 * 1_000_000, 1_000_000_000 / st.repeat_rate as u64);
                 }
             }
-            wl_keyboard::Event::Modifiers {
-                mods_depressed,
-                mods_latched,
-                mods_locked,
-                group,
-                ..
-            } => {
+            wl_keyboard::Event::Modifiers { mods_depressed, mods_latched, mods_locked, group, .. } => {
                 if let Some(k) = &mut st.xkb {
                     k.update_mask([mods_depressed, mods_latched, mods_locked], [0, 0, group]);
                 }
@@ -1009,45 +848,24 @@ impl Dispatch<WlKeyboard, ()> for State {
 }
 
 impl Dispatch<WlPointer, ()> for State {
-    fn event(
-        st: &mut Self,
-        _: &WlPointer,
-        event: wl_pointer::Event,
-        _: &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
+    fn event(st: &mut Self, _: &WlPointer, event: wl_pointer::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         let axis_idx = |a: WEnum<wl_pointer::Axis>| match a {
             WEnum::Value(wl_pointer::Axis::VerticalScroll) => Some(0),
             WEnum::Value(wl_pointer::Axis::HorizontalScroll) => Some(1),
             _ => None,
         };
         match event {
-            wl_pointer::Event::Enter {
-                serial,
-                surface_x,
-                surface_y,
-                ..
-            } => {
+            wl_pointer::Event::Enter { serial, surface_x, surface_y, .. } => {
                 st.set_pointer(surface_x, surface_y);
                 st.enter_serial = serial;
                 st.apply_cursor_shape();
             }
-            wl_pointer::Event::Motion {
-                surface_x,
-                surface_y,
-                ..
-            } => {
+            wl_pointer::Event::Motion { surface_x, surface_y, .. } => {
                 st.set_pointer(surface_x, surface_y);
                 let (x, y, mods) = (st.ptr_x, st.ptr_y, st.mods());
                 st.out.push(BackendEvent::Motion { x, y, mods });
             }
-            wl_pointer::Event::Button {
-                serial,
-                button,
-                state,
-                ..
-            } => {
+            wl_pointer::Event::Button { serial, button, state, .. } => {
                 st.last_serial = serial;
                 let button = match button {
                     BTN_LEFT => 1,
@@ -1057,13 +875,7 @@ impl Dispatch<WlPointer, ()> for State {
                 };
                 let pressed = state == WEnum::Value(wl_pointer::ButtonState::Pressed);
                 let (x, y, mods) = (st.ptr_x, st.ptr_y, st.mods());
-                st.out.push(BackendEvent::Button {
-                    button,
-                    pressed,
-                    x,
-                    y,
-                    mods,
-                });
+                st.out.push(BackendEvent::Button { button, pressed, x, y, mods });
             }
             // axis/axis_discrete/axis_value120 accumulate; frame reconciles
             // them once it's known which of the three the compositor sends
@@ -1112,13 +924,7 @@ impl Dispatch<WlPointer, ()> for State {
                 }
                 if steps != [0, 0] {
                     let (x, y, mods) = (st.ptr_x, st.ptr_y, st.mods());
-                    st.out.push(BackendEvent::Scroll {
-                        steps_x: steps[1],
-                        steps_y: steps[0],
-                        x,
-                        y,
-                        mods,
-                    });
+                    st.out.push(BackendEvent::Scroll { steps_x: steps[1], steps_y: steps[0], x, y, mods });
                 }
             }
             _ => {}
@@ -1176,9 +982,7 @@ impl Dispatch<WlDataSource, ()> for State {
         _: &QueueHandle<Self>,
     ) {
         match event {
-            wl_data_source::Event::Send { fd, .. } => {
-                send_text(&st.owned[SelectionTarget::Clipboard as usize], fd)
-            }
+            wl_data_source::Event::Send { fd, .. } => send_text(&st.owned[SelectionTarget::Clipboard as usize], fd),
             wl_data_source::Event::Cancelled => {
                 if st.clipboard_source.as_ref() == Some(src) {
                     st.clipboard_source = None;
@@ -1210,8 +1014,7 @@ impl Dispatch<ZwpPrimarySelectionSourceV1, ()> for State {
                 if st.primary_source.as_ref() == Some(src) {
                     st.primary_source = None;
                     st.owned[SelectionTarget::Primary as usize] = Vec::new();
-                    st.out
-                        .push(BackendEvent::SelectionLost(SelectionTarget::Primary));
+                    st.out.push(BackendEvent::SelectionLost(SelectionTarget::Primary));
                 }
                 src.destroy();
             }

@@ -40,13 +40,12 @@ impl PaletteFile {
                 b"fg" => &mut p.fg,
                 b"bg" => &mut p.bg,
                 b"cursor" => &mut p.cursor,
-                _ => match key
-                    .strip_prefix(b"color")
-                    .and_then(|n| std::str::from_utf8(n).ok()?.parse::<usize>().ok())
-                {
-                    Some(i) if i < COLORS => &mut p.colors[i],
-                    _ => continue,
-                },
+                _ => {
+                    match key.strip_prefix(b"color").and_then(|n| std::str::from_utf8(n).ok()?.parse::<usize>().ok()) {
+                        Some(i) if i < COLORS => &mut p.colors[i],
+                        _ => continue,
+                    }
+                }
             };
             *slot = Some(rgb);
             any = true;
@@ -57,11 +56,7 @@ impl PaletteFile {
     pub fn load(path: &std::path::Path) -> Option<Self> {
         use std::io::Read;
         let mut buf = Vec::with_capacity(1023);
-        std::fs::File::open(path)
-            .ok()?
-            .take(1023)
-            .read_to_end(&mut buf)
-            .ok()?;
+        std::fs::File::open(path).ok()?.take(1023).read_to_end(&mut buf).ok()?;
         Self::parse(&buf)
     }
 
@@ -75,9 +70,7 @@ impl PaletteFile {
 pub fn state_dir() -> Option<PathBuf> {
     match std::env::var_os("XDG_STATE_HOME") {
         Some(s) if s.as_encoded_bytes().first() == Some(&b'/') => Some(s.into()),
-        _ => std::env::var_os("HOME")
-            .filter(|h| !h.is_empty())
-            .map(|h| PathBuf::from(h).join(".local/state")),
+        _ => std::env::var_os("HOME").filter(|h| !h.is_empty()).map(|h| PathBuf::from(h).join(".local/state")),
     }
 }
 
@@ -87,10 +80,7 @@ mod tests {
 
     #[test]
     fn parse() {
-        let p = PaletteFile::parse(
-            b"fg=ddeeff\nbg=#102030\ncursor=9b57f4\ncolor0=000001\ncolor15=fffffe\n",
-        )
-        .unwrap();
+        let p = PaletteFile::parse(b"fg=ddeeff\nbg=#102030\ncursor=9b57f4\ncolor0=000001\ncolor15=fffffe\n").unwrap();
         assert_eq!(p.fg, Some(0xddeeff));
         assert_eq!(p.bg, Some(0x102030));
         assert_eq!(p.cursor, Some(0x9b57f4));
@@ -100,9 +90,7 @@ mod tests {
 
         assert_eq!(PaletteFile::parse(b""), None);
         assert_eq!(
-            PaletteFile::parse(
-                b"garbage\nfg=12345\nfg=zzzzzz\ncolor16=ffffff\ncolor-1=ffffff\nbogus=ffffff\n"
-            ),
+            PaletteFile::parse(b"garbage\nfg=12345\nfg=zzzzzz\ncolor16=ffffff\ncolor-1=ffffff\nbogus=ffffff\n"),
             None
         );
 
@@ -111,10 +99,7 @@ mod tests {
         assert_eq!((p.fg, p.bg), (Some(0x010203), None));
         assert_eq!(p.colors[3], Some(0x040506));
 
-        assert_eq!(
-            PaletteFile::parse(b"fg=010203\r\n").unwrap().fg,
-            Some(0x010203)
-        );
+        assert_eq!(PaletteFile::parse(b"fg=010203\r\n").unwrap().fg, Some(0x010203));
         assert_eq!(PaletteFile::parse(b"fg=0102031\n"), None);
     }
 }

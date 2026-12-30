@@ -62,10 +62,7 @@ fn default_shell() -> CString {
 }
 
 fn ptr_array(v: &[CString]) -> Vec<*const libc::c_char> {
-    v.iter()
-        .map(|s| s.as_ptr())
-        .chain(std::iter::once(std::ptr::null()))
-        .collect()
+    v.iter().map(|s| s.as_ptr()).chain(std::iter::once(std::ptr::null())).collect()
 }
 
 pub struct Pty {
@@ -85,10 +82,7 @@ impl Pty {
         height_px: i32,
     ) -> io::Result<Pty> {
         let args: Vec<CString> = match argv {
-            Some(a) => a
-                .iter()
-                .map(|s| CString::new(s.as_bytes()))
-                .collect::<Result<_, _>>()?,
+            Some(a) => a.iter().map(|s| CString::new(s.as_bytes())).collect::<Result<_, _>>()?,
             None => vec![default_shell()],
         };
         let use_path = argv.is_some();
@@ -116,11 +110,7 @@ impl Pty {
             }
         }
 
-        let mut pty = Pty {
-            master,
-            pid: -1,
-            wbuf: Vec::new(),
-        };
+        let mut pty = Pty { master, pid: -1, wbuf: Vec::new() };
         pty.resize(cols, rows, width_px, height_px);
 
         // SAFETY: the child only calls async-signal-safe functions on data
@@ -138,11 +128,7 @@ impl Pty {
             let fd = pty.master.as_raw_fd();
             let flags = libc::fcntl(fd, libc::F_GETFL);
             if flags < 0 || libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) < 0 {
-                astralia::log_err!(
-                    "pty",
-                    "failed to make pty non-blocking: {}",
-                    io::Error::last_os_error()
-                );
+                astralia::log_err!("pty", "failed to make pty non-blocking: {}", io::Error::last_os_error());
             }
         }
         pty.pid = pid;

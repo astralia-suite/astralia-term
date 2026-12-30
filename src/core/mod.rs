@@ -13,8 +13,8 @@ pub fn cp_width(cp: u32) -> u8 {
         return 1;
     }
     // 2-bit codes: 0 = width 1, 1 = width 0, 2 = width 2
-    let byte = width_table::WIDTH_STAGE2[width_table::WIDTH_STAGE1[(cp >> 8) as usize] as usize]
-        [((cp & 0xff) >> 2) as usize];
+    let byte =
+        width_table::WIDTH_STAGE2[width_table::WIDTH_STAGE1[(cp >> 8) as usize] as usize][((cp & 0xff) >> 2) as usize];
     match (byte >> ((cp & 3) * 2)) & 3 {
         0 => 1,
         1 => 0,

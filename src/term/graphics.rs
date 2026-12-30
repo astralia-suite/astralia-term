@@ -42,9 +42,9 @@ pub struct Image {
     /// Bytes per pixel: 4 is RGBA, 1 a palette index (`f=8`, opaque), 2 a
     /// palette index then alpha (`f=16`). Indices resolve at draw time.
     pub bpp: u8,
-    pub pixels: Pixels, // width * height * bpp, straight alpha, row-major
-    transient: bool,    // 'N=1': evicted first when it has no placement
-    anonymous: bool,    // the client doesn't know its id
+    pub pixels: Pixels,           // width * height * bpp, straight alpha, row-major
+    transient: bool,              // 'N=1': evicted first when it has no placement
+    anonymous: bool,              // the client doesn't know its id
     anim: Option<Box<Animation>>, // from the first animation command on
     // First and last view row it was drawn on since its pixels last changed. An
     // image that isn't drawn isn't animated either.
@@ -88,8 +88,8 @@ pub struct Placement {
     pub src: Rect,        // in-bounds part of the image to show
     pub dest: Rect,       // where to draw it, from the top left of the unclipped cells
     pub sampling: u8,     // 'k' key: 0 linear, 1 linear within `src`, 2 nearest
-    pub z: i32, // stacking order: < 0 under text, < Z_UNDER_BG under non-default backgrounds
-    moved_left: i32, // columns, to keep it in view on a narrower screen
+    pub z: i32,           // stacking order: < 0 under text, < Z_UNDER_BG under non-default backgrounds
+    moved_left: i32,      // columns, to keep it in view on a narrower screen
     placed: Placed,
     uid: u64,           // creation order; kept when the client replaces the placement
     parent: u64,        // uid of the parent, 0 if none
@@ -161,11 +161,7 @@ impl Placement {
         let (w, h) = ((c * cw).saturating_sub(x), (r * ch).saturating_sub(y));
         let (w, h) = match (c, r) {
             (0, 0) => {
-                let (num, den) = if cw * ph <= ch * pw {
-                    (cw, pw)
-                } else {
-                    (ch, ph)
-                };
+                let (num, den) = if cw * ph <= ch * pw { (cw, pw) } else { (ch, ph) };
                 (sw * num / den, sh * num / den)
             }
             (0, _) => ((h * sw).div_ceil(sh), h),
@@ -176,12 +172,7 @@ impl Placement {
         let (w, h) = (w.clamp(1, max * cw - x), h.clamp(1, max * ch - y));
         self.cols = (x + w).div_ceil(cw) as i32;
         self.rows = (y + h).div_ceil(ch) as i32;
-        self.dest = Rect {
-            x: x as i32,
-            y: y as i32,
-            w: w as i32,
-            h: h as i32,
-        };
+        self.dest = Rect { x: x as i32, y: y as i32, w: w as i32, h: h as i32 };
     }
 
     /// Where a virtual placement shows `img` in its cells: centered, as large
@@ -189,17 +180,8 @@ impl Placement {
     pub fn letterbox(&self, img: &Image, cw: i32, ch: i32) -> Rect {
         let (bw, bh) = (self.cols as i64 * cw as i64, self.rows as i64 * ch as i64);
         let (iw, ih) = (img.width as i64, img.height as i64);
-        let (w, h) = if iw * bh > ih * bw {
-            (bw, (bw * ih / iw).max(1))
-        } else {
-            ((bh * iw / ih).max(1), bh)
-        };
-        Rect {
-            x: ((bw - w) / 2) as i32,
-            y: ((bh - h) / 2) as i32,
-            w: w as i32,
-            h: h as i32,
-        }
+        let (w, h) = if iw * bh > ih * bw { (bw, (bw * ih / iw).max(1)) } else { ((bh * iw / ih).max(1), bh) };
+        Rect { x: ((bw - w) / 2) as i32, y: ((bh - h) / 2) as i32, w: w as i32, h: h as i32 }
     }
 }
 
@@ -286,12 +268,7 @@ impl Default for Cmd {
 
 impl Cmd {
     fn src(&self) -> Rect {
-        Rect {
-            x: self.x as i32,
-            y: self.y as i32,
-            w: self.w as i32,
-            h: self.h as i32,
-        }
+        Rect { x: self.x as i32, y: self.y as i32, w: self.w as i32, h: self.h as i32 }
     }
 }
 
@@ -415,9 +392,7 @@ impl Store {
         };
         let before = img.bytes();
         let root = &img.pixels;
-        let anim = img
-            .anim
-            .get_or_insert_with(|| Box::new(Animation::new(img.width, img.height, root.clone())));
+        let anim = img.anim.get_or_insert_with(|| Box::new(Animation::new(img.width, img.height, root.clone())));
         let changed = f(anim);
         if changed == Ok(true) {
             img.pixels = anim.shown();
@@ -441,16 +416,12 @@ impl Store {
 
     /// The virtual placement `(image_id, placement_id)`.
     pub fn placement_get(&self, image_id: u32, placement_id: u32) -> Option<&Placement> {
-        self.placements
-            .iter()
-            .find(|p| !p.non_virtual && p.image_id == image_id && p.placement_id == placement_id)
+        self.placements.iter().find(|p| !p.non_virtual && p.image_id == image_id && p.placement_id == placement_id)
     }
 
     /// Any virtual placement of `image_id`, for placeholder cells with no placement id.
     pub fn placement_get_any(&self, image_id: u32) -> Option<&Placement> {
-        self.placements
-            .iter()
-            .find(|p| !p.non_virtual && p.image_id == image_id)
+        self.placements.iter().find(|p| !p.non_virtual && p.image_id == image_id)
     }
 
     fn remove(&mut self, id: u32) {
@@ -589,10 +560,7 @@ impl Store {
     fn drop_orphans(&mut self) {
         while self.placements.iter().any(|p| p.parent != 0) {
             let uids: HashSet<u64> = self.placements.iter().map(|p| p.uid).collect();
-            let gone: Vec<_> = self
-                .placements
-                .extract_if(.., |p| p.parent != 0 && !uids.contains(&p.parent))
-                .collect();
+            let gone: Vec<_> = self.placements.extract_if(.., |p| p.parent != 0 && !uids.contains(&p.parent)).collect();
             if gone.is_empty() {
                 break;
             }
@@ -632,8 +600,7 @@ impl Store {
     /// highest byte of the image id.
     pub fn placeholder_placement(&self, c: &Cell, msb: i32) -> Option<&Placement> {
         let image_id = color::value(c.fg) | ((msb as u32 & 0xff) << 24);
-        self.placement_get(image_id, color::value(c.ul))
-            .or_else(|| self.placement_get_any(image_id))
+        self.placement_get(image_id, color::value(c.ul)).or_else(|| self.placement_get_any(image_id))
     }
 
     // Drops the placements `keep` returns false for, and images that thereby
@@ -709,23 +676,14 @@ impl Store {
         self.placements
             .iter()
             .filter(|p| p.is_root_on(alt))
-            .map(|p| GridPoint {
-                row: p.row,
-                col: p.col + p.moved_left,
-            })
+            .map(|p| GridPoint { row: p.row, col: p.col + p.moved_left })
             .collect()
     }
 
     /// Takes over the result of `positions()` after `grid` was resized. An
     /// image that fit the old width and has no text next to it is moved left as
     /// far as needed to still fit, until the screen is wide enough again.
-    pub(super) fn set_positions(
-        &mut self,
-        alt: bool,
-        points: &[GridPoint],
-        old_cols: i32,
-        grid: &Grid,
-    ) {
+    pub(super) fn set_positions(&mut self, alt: bool, points: &[GridPoint], old_cols: i32, grid: &Grid) {
         let on_screen = self.placements.iter_mut().filter(|p| p.is_root_on(alt));
         for (p, pt) in on_screen.zip(points) {
             let was_moved = p.moved_left > 0;
@@ -740,9 +698,7 @@ impl Store {
             self.dirty = true;
         }
         if !alt {
-            self.retain(false, |p| {
-                !p.is_root_on(false) || p.bottom() > -grid.scrollback_used
-            });
+            self.retain(false, |p| !p.is_root_on(false) || p.bottom() > -grid.scrollback_used);
         }
     }
 
@@ -752,11 +708,7 @@ impl Store {
 
     // The newest stored image with the given number.
     fn find_image_by_number(&self, number: u32) -> Option<u32> {
-        self.images
-            .values()
-            .filter(|i| i.number == number)
-            .max_by_key(|i| i.seq)
-            .map(|i| i.id)
+        self.images.values().filter(|i| i.number == number).max_by_key(|i| i.seq).map(|i| i.id)
     }
 
     // The image a command addresses: by id, else by number, else (anonymous
@@ -768,19 +720,14 @@ impl Store {
         if c.have_number {
             return self.find_image_by_number(c.number);
         }
-        (self.last_image_id != 0 && self.images.contains_key(&self.last_image_id))
-            .then_some(self.last_image_id)
+        (self.last_image_id != 0 && self.images.contains_key(&self.last_image_id)).then_some(self.last_image_id)
     }
 }
 
 // ---- control data parsing ----
 
 fn parse_uint(s: &[u8]) -> u32 {
-    s.iter()
-        .take_while(|c| c.is_ascii_digit())
-        .fold(0u32, |v, &d| {
-            v.wrapping_mul(10).wrapping_add((d - b'0') as u32)
-        })
+    s.iter().take_while(|c| c.is_ascii_digit()).fold(0u32, |v, &d| v.wrapping_mul(10).wrapping_add((d - b'0') as u32))
 }
 
 fn parse_int(s: &[u8]) -> i32 {
@@ -797,10 +744,7 @@ fn parse_control(data: &[u8], c: &mut Cmd) {
     while i + 1 < data.len() && data[i + 1] == b'=' {
         let key = data[i];
         let vstart = i + 2;
-        let vend = data[vstart.min(data.len())..]
-            .iter()
-            .position(|&b| b == b',')
-            .map_or(data.len(), |p| vstart + p);
+        let vend = data[vstart.min(data.len())..].iter().position(|&b| b == b',').map_or(data.len(), |p| vstart + p);
         let val = &data[vstart.min(vend)..vend];
         let first = val.first().copied();
         let n = parse_uint(val);
@@ -851,9 +795,7 @@ fn parse_control(data: &[u8], c: &mut Cmd) {
 // The path comes from the program writing to the terminal: e.g. /dev/zero or
 // /proc/self/mem must never be read on its behalf.
 fn is_special_path(path: &Path) -> bool {
-    path.starts_with("/proc")
-        || path.starts_with("/sys")
-        || (path.starts_with("/dev") && !path.starts_with("/dev/shm"))
+    path.starts_with("/proc") || path.starts_with("/sys") || (path.starts_with("/dev") && !path.starts_with("/dev/shm"))
 }
 
 // The path an open file really has, whatever happened to the one it was opened by.
@@ -867,11 +809,7 @@ fn fd_path(f: &File) -> PathBuf {
 
 // Opens without following a final symlink or blocking on a FIFO.
 fn open_nofollow(path: &Path) -> Option<File> {
-    OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-        .ok()
+    OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path).ok()
 }
 
 fn read_regular(f: &File) -> Option<Vec<u8>> {
@@ -924,8 +862,7 @@ fn read_verified_file(payload: &[u8]) -> Option<Vec<u8>> {
 // glibc's shm_open(): leading slashes dropped, no other '/', not "." or "..".
 fn read_shm(name: &[u8]) -> Option<Vec<u8>> {
     let name = &name[name.iter().position(|&c| c != b'/').unwrap_or(name.len())..];
-    if name.is_empty() || name.contains(&b'/') || name == b"." || name == b".." || name.len() > 255
-    {
+    if name.is_empty() || name.contains(&b'/') || name == b"." || name == b".." || name.len() > 255 {
         return None;
     }
     let path = Path::new("/dev/shm").join(OsStr::from_bytes(name));
@@ -958,11 +895,8 @@ fn read_temp_file(path: &Path) -> Option<Vec<u8>> {
         return None;
     }
     let name = real.file_name()?;
-    let dir = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
-        .open(real.parent()?)
-        .ok()?;
+    let dir =
+        OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY).open(real.parent()?).ok()?;
     if !is_temp_image_path(&path_of(&dir)?.join(name)) {
         return None;
     }
@@ -998,38 +932,23 @@ enum DecodeErr {
 
 fn decode_png(data: &[u8]) -> Result<(Vec<u8>, i32, i32), DecodeErr> {
     let bad = DecodeErr::Msg("EBADF", "invalid PNG data");
-    let mut dec = png::Decoder::new_with_limits(
-        data,
-        png::Limits {
-            bytes: MAX_FILE_BYTES,
-        },
-    );
+    let mut dec = png::Decoder::new_with_limits(data, png::Limits { bytes: MAX_FILE_BYTES });
     dec.set_transformations(
         png::Transformations::EXPAND | png::Transformations::STRIP_16 | png::Transformations::ALPHA,
     );
-    let mut reader = dec
-        .read_info()
-        .map_err(|_| DecodeErr::Msg("EBADF", "invalid PNG data"))?;
+    let mut reader = dec.read_info().map_err(|_| DecodeErr::Msg("EBADF", "invalid PNG data"))?;
     let (w, h) = reader.info().size();
     // Checked before decoding: the pixels would be rejected anyway
     if (w as usize).saturating_mul(h as usize).saturating_mul(4) > QUOTA_BYTES {
         return Err(DecodeErr::TooLarge);
     }
     let mut buf = vec![0; reader.output_buffer_size()];
-    let frame = reader
-        .next_frame(&mut buf)
-        .map_err(|_| DecodeErr::Msg("EBADF", "invalid PNG data"))?;
+    let frame = reader.next_frame(&mut buf).map_err(|_| DecodeErr::Msg("EBADF", "invalid PNG data"))?;
     buf.truncate(frame.buffer_size());
     let rgba = match frame.color_type {
         png::ColorType::Rgba => buf,
-        png::ColorType::GrayscaleAlpha => buf
-            .chunks_exact(2)
-            .flat_map(|p| [p[0], p[0], p[0], p[1]])
-            .collect(),
-        png::ColorType::Rgb => buf
-            .chunks_exact(3)
-            .flat_map(|p| [p[0], p[1], p[2], 0xff])
-            .collect(),
+        png::ColorType::GrayscaleAlpha => buf.chunks_exact(2).flat_map(|p| [p[0], p[0], p[0], p[1]]).collect(),
+        png::ColorType::Rgb => buf.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 0xff]).collect(),
         png::ColorType::Grayscale => buf.iter().flat_map(|&g| [g, g, g, 0xff]).collect(),
         png::ColorType::Indexed => return Err(bad),
     };
@@ -1114,28 +1033,15 @@ fn decode_pixels(c: &Cmd, enc: &[u8]) -> Result<(Vec<u8>, i32, i32, u8), DecodeE
             return Err(DecodeErr::TooLarge);
         }
         let data = if c.compress == b'z' {
-            miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(enc, expected)
-                .ok()
-                .filter(|v| v.len() == expected)
+            miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(enc, expected).ok().filter(|v| v.len() == expected)
         } else {
             inflate_zstd(enc, expected)
         };
-        let data = data.ok_or(DecodeErr::Msg(
-            "EINVAL",
-            "decompression failed or size mismatch",
-        ))?;
-        inflated = if c.compress == b'p' {
-            planar_unfilter(data, c.width as usize, channels)
-        } else {
-            data
-        };
+        let data = data.ok_or(DecodeErr::Msg("EINVAL", "decompression failed or size mismatch"))?;
+        inflated = if c.compress == b'p' { planar_unfilter(data, c.width as usize, channels) } else { data };
         &inflated[..]
     } else {
-        if if c.medium == b'd' {
-            enc.len() != expected
-        } else {
-            enc.len() < expected
-        } {
+        if if c.medium == b'd' { enc.len() != expected } else { enc.len() < expected } {
             return Err(DecodeErr::Msg("EINVAL", "pixel data size mismatch"));
         }
         if pixels.saturating_mul(bpp) > QUOTA_BYTES {
@@ -1144,13 +1050,8 @@ fn decode_pixels(c: &Cmd, enc: &[u8]) -> Result<(Vec<u8>, i32, i32, u8), DecodeE
         &enc[..expected]
     };
 
-    let px = if channels == 3 {
-        raw.chunks_exact(3)
-            .flat_map(|p| [p[0], p[1], p[2], 0xff])
-            .collect()
-    } else {
-        raw.to_vec()
-    };
+    let px =
+        if channels == 3 { raw.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 0xff]).collect() } else { raw.to_vec() };
     Ok((px, c.width as i32, c.height as i32, bpp as u8))
 }
 
@@ -1187,17 +1088,8 @@ impl Term {
         }
         let placement_id = if c.action == b'q' { 0 } else { c.placement_id };
         let frame = if c.action == b'f' { c.rows } else { 0 };
-        let ids = [
-            ("i", c.id),
-            ("I", c.number),
-            ("p", placement_id),
-            ("r", frame),
-        ];
-        let keys: Vec<String> = ids
-            .into_iter()
-            .filter(|(_, v)| *v != 0)
-            .map(|(k, v)| format!("{k}={v}"))
-            .collect();
+        let ids = [("i", c.id), ("I", c.number), ("p", placement_id), ("r", frame)];
+        let keys: Vec<String> = ids.into_iter().filter(|(_, v)| *v != 0).map(|(k, v)| format!("{k}={v}")).collect();
         let msg = if ok { "OK" } else { code_msg };
         self.reply_apc(&format!("{};{msg}", keys.join(",")));
     }
@@ -1227,11 +1119,7 @@ impl Term {
         let size = |n: u32| n.min(MAX_CELLS as u32) as i32;
         // Placeholders always show the whole image, from the corner of a cell
         let offset = |n: u32, cell: i32| {
-            if virt {
-                0
-            } else {
-                n.min(cell as u32 - 1) as i32
-            }
+            if virt { 0 } else { n.min(cell as u32 - 1) as i32 }
         };
         let mut p = Placement {
             image_id,
@@ -1299,12 +1187,8 @@ impl Term {
         let g = &self.graphics;
         let mut origins = Origins::new();
         let is_parent = |v: &Placement| g.placements.iter().any(|p| p.parent == v.uid);
-        let parents: HashSet<u64> = g
-            .placements
-            .iter()
-            .filter(|p| !p.non_virtual && is_parent(p))
-            .map(|p| p.uid)
-            .collect();
+        let parents: HashSet<u64> =
+            g.placements.iter().filter(|p| !p.non_virtual && is_parent(p)).map(|p| p.uid).collect();
         if parents.is_empty() {
             return origins;
         }
@@ -1383,20 +1267,14 @@ impl Term {
                 };
                 let Some(id) = img else { return };
                 let pid = c.placement_id;
-                g.delete(upper, origins, |p| {
-                    p.image_id == id && (pid == 0 || p.placement_id == pid)
-                });
+                g.delete(upper, origins, |p| p.image_id == id && (pid == 0 || p.placement_id == pid));
                 if upper && pid == 0 {
                     g.remove(id);
                 }
             }
             b'r' => {
-                let ids: HashSet<u32> = g
-                    .images
-                    .values()
-                    .filter(|i| !i.anonymous && (c.x..=c.y).contains(&i.id))
-                    .map(|i| i.id)
-                    .collect();
+                let ids: HashSet<u32> =
+                    g.images.values().filter(|i| !i.anonymous && (c.x..=c.y).contains(&i.id)).map(|i| i.id).collect();
                 g.delete(false, origins, |p| ids.contains(&p.image_id));
                 if upper {
                     for id in ids {
@@ -1405,18 +1283,10 @@ impl Term {
                 }
             }
             b'z' => g.delete(upper, origins, |p| p.is_on(alt) && p.z == c.z),
-            b'c' => g.delete(upper, origins, |p| {
-                p.is_on(alt) && p.covers_row(cur.row) && p.covers_col(cur.col)
-            }),
-            b'p' => g.delete(upper, origins, |p| {
-                p.is_on(alt) && p.covers_row(y) && p.covers_col(x)
-            }),
-            b'q' => g.delete(upper, origins, |p| {
-                p.is_on(alt) && p.covers_row(y) && p.covers_col(x) && p.z == c.z
-            }),
-            b'x' => g.delete(upper, origins, |p| {
-                p.is_on(alt) && p.covers_col(x) && p.row < rows && p.bottom() > 0
-            }),
+            b'c' => g.delete(upper, origins, |p| p.is_on(alt) && p.covers_row(cur.row) && p.covers_col(cur.col)),
+            b'p' => g.delete(upper, origins, |p| p.is_on(alt) && p.covers_row(y) && p.covers_col(x)),
+            b'q' => g.delete(upper, origins, |p| p.is_on(alt) && p.covers_row(y) && p.covers_col(x) && p.z == c.z),
+            b'x' => g.delete(upper, origins, |p| p.is_on(alt) && p.covers_col(x) && p.row < rows && p.bottom() > 0),
             b'y' => g.delete(upper, origins, |p| p.is_on(alt) && p.covers_row(y)),
             b'f' => {
                 let id = match g.resolve_image(c) {
@@ -1527,11 +1397,7 @@ impl Term {
 
         // An image the client did not give an id (anonymous, or addressed by
         // number) gets a fresh internal one, so it never overwrites another.
-        let id = if c.id != 0 {
-            c.id
-        } else {
-            self.graphics.alloc_internal_id()
-        };
+        let id = if c.id != 0 { c.id } else { self.graphics.alloc_internal_id() };
         let number = if c.id == 0 { c.number } else { 0 };
         let transient = c.hints & 1 != 0;
         self.graphics.insert(Image {
@@ -1611,17 +1477,10 @@ impl Term {
             gap: c.z,
         };
         let (number, base) = (c.rows as usize, c.cols as usize);
-        self.update_and_reply(id, &c, |a| {
-            a.load(number, base, c.cell_y, patch, QUOTA_BYTES)
-        });
+        self.update_and_reply(id, &c, |a| a.load(number, base, c.cell_y, patch, QUOTA_BYTES));
     }
 
-    fn update_and_reply(
-        &mut self,
-        id: u32,
-        c: &Cmd,
-        f: impl FnOnce(&mut Animation) -> Result<bool, GfxError>,
-    ) {
+    fn update_and_reply(&mut self, id: u32, c: &Cmd, f: impl FnOnce(&mut Animation) -> Result<bool, GfxError>) {
         match self.graphics.update_frames(id, f) {
             Ok(()) => self.gfx_ok(c),
             Err((code, msg)) => self.gfx_err(c, code, msg),
@@ -1656,9 +1515,7 @@ impl Term {
         let at = |x: u32, y: u32| (x as usize, y as usize);
         let src = (c.rows as usize, at(c.cell_x, c.cell_y));
         let dst = (c.cols as usize, at(c.x, c.y));
-        self.update_and_reply(id, c, |a| {
-            a.compose(src, dst, at(c.w, c.h), c.no_move, QUOTA_BYTES)
-        });
+        self.update_and_reply(id, c, |a| a.compose(src, dst, at(c.w, c.h), c.no_move, QUOTA_BYTES));
     }
 
     // a=q with e=<action>: echoes the keys supported for that action. An action
@@ -1818,11 +1675,7 @@ impl Term {
             // kitty replies only once, after the final chunk
             let mut b64 = Vec::with_capacity(payload.len().max(4096));
             b64.extend_from_slice(payload);
-            self.graphics.chunk = Some(Chunk {
-                cmd: c,
-                b64,
-                too_large: false,
-            });
+            self.graphics.chunk = Some(Chunk { cmd: c, b64, too_large: false });
             return;
         }
 

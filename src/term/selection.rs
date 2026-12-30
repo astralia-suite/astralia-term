@@ -80,9 +80,7 @@ impl Term {
                     break;
                 }
                 start.col -= 1;
-            } else if start.row - 1 >= -self.grid_ref().scrollback_used
-                && self.wrapped(start.row - 1)
-            {
+            } else if start.row - 1 >= -self.grid_ref().scrollback_used && self.wrapped(start.row - 1) {
                 if classify(self.resolve_cp(start.row - 1, self.cols - 1)) != cls {
                     break;
                 }
@@ -123,35 +121,20 @@ impl Term {
         while bottom < self.rows - 1 && self.wrapped(bottom) {
             bottom += 1;
         }
-        GridRange {
-            start: GridPoint { row: top, col: 0 },
-            end: GridPoint {
-                row: bottom,
-                col: self.cols - 1,
-            },
-        }
+        GridRange { start: GridPoint { row: top, col: 0 }, end: GridPoint { row: bottom, col: self.cols - 1 } }
     }
 
     fn range_for_point(&mut self, row: i32, col: i32, kind: SelectionKind) -> GridRange {
         match kind {
             SelectionKind::Word => self.word_range_at(row, col),
             SelectionKind::Line => self.line_range_at(row),
-            SelectionKind::Char => GridRange {
-                start: GridPoint { row, col },
-                end: GridPoint { row, col },
-            },
+            SelectionKind::Char => GridRange { start: GridPoint { row, col }, end: GridPoint { row, col } },
         }
     }
 
     pub fn selection_start(&mut self, col: i32, row: i32, kind: SelectionKind) {
         let r = self.range_for_point(row, col, kind);
-        self.selection = Selection {
-            kind,
-            active: true,
-            ongoing: true,
-            pivot: r,
-            coords: r,
-        };
+        self.selection = Selection { kind, active: true, ongoing: true, pivot: r, coords: r };
         self.selection_changed = true;
     }
 
@@ -163,16 +146,8 @@ impl Term {
         let cur = self.range_for_point(row, col, self.selection.kind);
         let p = self.selection.pivot;
         let next = GridRange {
-            start: if key(p.start) <= key(cur.start) {
-                p.start
-            } else {
-                cur.start
-            },
-            end: if key(p.end) >= key(cur.end) {
-                p.end
-            } else {
-                cur.end
-            },
+            start: if key(p.start) <= key(cur.start) { p.start } else { cur.start },
+            end: if key(p.end) >= key(cur.end) { p.end } else { cur.end },
         };
         if next != self.selection.coords {
             self.selection.coords = next;
@@ -186,9 +161,7 @@ impl Term {
             return;
         }
         self.selection.ongoing = false;
-        if self.selection.kind == SelectionKind::Char
-            && self.selection.coords.start == self.selection.coords.end
-        {
+        if self.selection.kind == SelectionKind::Char && self.selection.coords.start == self.selection.coords.end {
             self.selection.active = false;
         }
         self.selection_changed = true;
@@ -219,16 +192,8 @@ impl Term {
         if !s.active || row < s.coords.start.row || row > s.coords.end.row {
             return None;
         }
-        let f = if row == s.coords.start.row {
-            s.coords.start.col
-        } else {
-            0
-        };
-        let e = if row == s.coords.end.row {
-            s.coords.end.col + 1
-        } else {
-            self.cols
-        };
+        let f = if row == s.coords.start.row { s.coords.start.col } else { 0 };
+        let e = if row == s.coords.end.row { s.coords.end.col + 1 } else { self.cols };
         (f < e).then_some((f, e))
     }
 
@@ -240,22 +205,10 @@ impl Term {
         let s = self.selection;
         let mut out = String::new();
         for row in s.coords.start.row..=s.coords.end.row {
-            let from = if row == s.coords.start.row {
-                s.coords.start.col
-            } else {
-                0
-            };
-            let to = if row == s.coords.end.row {
-                s.coords.end.col + 1
-            } else {
-                self.cols
-            };
+            let from = if row == s.coords.start.row { s.coords.start.col } else { 0 };
+            let to = if row == s.coords.end.row { s.coords.end.col + 1 } else { self.cols };
             // Disjoint field borrows: the grid's cells and the composed table
-            let grid = if self.modes.alt_screen {
-                &mut self.alt
-            } else {
-                &mut self.normal
-            };
+            let grid = if self.modes.alt_screen { &mut self.alt } else { &mut self.normal };
             let r = grid.row(row);
             let wrapped = r.wrapped;
             let cells = r.cells();

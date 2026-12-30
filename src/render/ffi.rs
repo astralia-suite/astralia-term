@@ -34,8 +34,7 @@ pub struct pixman_region32_t {
 
 pub type pixman_format_code_t = u32;
 // PIXMAN_FORMAT(bpp, type, a, r, g, b); TYPE_A = 1, TYPE_ARGB = 2
-pub const PIXMAN_A8R8G8B8: pixman_format_code_t =
-    32 << 24 | 2 << 16 | 8 << 12 | 8 << 8 | 8 << 4 | 8;
+pub const PIXMAN_A8R8G8B8: pixman_format_code_t = 32 << 24 | 2 << 16 | 8 << 12 | 8 << 8 | 8 << 4 | 8;
 pub const PIXMAN_X8R8G8B8: pixman_format_code_t = 32 << 24 | 2 << 16 | 8 << 8 | 8 << 4 | 8;
 pub const PIXMAN_A8: pixman_format_code_t = 8 << 24 | 1 << 16 | 8 << 12;
 
@@ -80,17 +79,8 @@ unsafe extern "C" {
         width: i32,
         height: i32,
     );
-    pub fn pixman_image_set_clip_region32(
-        image: *mut pixman_image_t,
-        region: *const pixman_region32_t,
-    ) -> c_int;
-    pub fn pixman_region32_init_rect(
-        region: *mut pixman_region32_t,
-        x: c_int,
-        y: c_int,
-        width: u32,
-        height: u32,
-    );
+    pub fn pixman_image_set_clip_region32(image: *mut pixman_image_t, region: *const pixman_region32_t) -> c_int;
+    pub fn pixman_region32_init_rect(region: *mut pixman_region32_t, x: c_int, y: c_int, width: u32, height: u32);
     pub fn pixman_region32_fini(region: *mut pixman_region32_t);
 }
 
@@ -152,17 +142,9 @@ unsafe extern "C" {
     pub fn fcft_init(colorize: c_int, do_syslog: bool, log_level: c_int) -> bool;
     pub fn fcft_fini();
     pub fn fcft_capabilities() -> c_int;
-    pub fn fcft_from_name(
-        count: usize,
-        names: *const *const c_char,
-        attributes: *const c_char,
-    ) -> *mut fcft_font;
+    pub fn fcft_from_name(count: usize, names: *const *const c_char, attributes: *const c_char) -> *mut fcft_font;
     pub fn fcft_destroy(font: *mut fcft_font);
-    pub fn fcft_rasterize_char_utf32(
-        font: *mut fcft_font,
-        cp: u32,
-        subpixel: c_int,
-    ) -> *const fcft_glyph;
+    pub fn fcft_rasterize_char_utf32(font: *mut fcft_font, cp: u32, subpixel: c_int) -> *const fcft_glyph;
     pub fn fcft_rasterize_grapheme_utf32(
         font: *mut fcft_font,
         len: usize,

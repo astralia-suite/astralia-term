@@ -19,10 +19,7 @@ fn count(s: &[u8], c: u8) -> usize {
 }
 
 fn scheme_at(s: &[u8]) -> usize {
-    SCHEMES
-        .iter()
-        .find(|sch| s.starts_with(sch.as_bytes()))
-        .map_or(0, |sch| sch.len())
+    SCHEMES.iter().find(|sch| s.starts_with(sch.as_bytes())).map_or(0, |sch| sch.len())
 }
 
 /// Next plain-text URL at or after `from` in `buf` (non-URL characters are
@@ -37,10 +34,7 @@ fn next_text_url(buf: &[u8], from: usize) -> Option<(usize, usize)> {
         if scheme_len == 0 {
             continue;
         }
-        let mut end = buf[i..]
-            .iter()
-            .position(|&c| c == b' ')
-            .map_or(buf.len(), |p| i + p);
+        let mut end = buf[i..].iter().position(|&c| c == b' ').map_or(buf.len(), |p| i + p);
         loop {
             let last = buf[end - 1];
             let s = &buf[i..end];
@@ -73,10 +67,7 @@ impl Term {
         while top > -used && row - top < MAX_WRAP_ROWS && self.grid().row(top - 1).wrapped {
             top -= 1;
         }
-        while bottom < self.rows - 1
-            && bottom - row < MAX_WRAP_ROWS
-            && self.grid().row(bottom).wrapped
-        {
+        while bottom < self.rows - 1 && bottom - row < MAX_WRAP_ROWS && self.grid().row(bottom).wrapped {
             bottom += 1;
         }
         (top, (bottom - top + 1) * self.cols)
@@ -138,11 +129,7 @@ impl Term {
             loop {
                 let (s, e) = next_text_url(&buf, from).filter(|&(s, _)| s as i32 <= p)?;
                 if p < e as i32 {
-                    break (
-                        s as i32,
-                        e as i32,
-                        String::from_utf8_lossy(&buf[s..e]).into_owned(),
-                    );
+                    break (s as i32, e as i32, String::from_utf8_lossy(&buf[s..e]).into_owned());
                 }
                 from = e;
             }
@@ -150,14 +137,8 @@ impl Term {
 
         let cols = self.cols;
         let range = GridRange {
-            start: GridPoint {
-                row: top + s / cols,
-                col: s % cols,
-            },
-            end: GridPoint {
-                row: top + (e - 1) / cols,
-                col: (e - 1) % cols,
-            },
+            start: GridPoint { row: top + s / cols, col: s % cols },
+            end: GridPoint { row: top + (e - 1) / cols, col: (e - 1) % cols },
         };
         Some((range, uri))
     }

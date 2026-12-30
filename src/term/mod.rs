@@ -119,10 +119,10 @@ pub struct LinkHover {
 
 // DEC special graphics, 0x5f..0x7e
 const DEC_SPECIAL: [u16; 32] = [
-    0x00a0, 0x25c6, 0x2592, 0x2409, 0x240c, 0x240d, 0x240a, 0x00b0, 0x00b1, 0x2424, 0x240b, 0x2518,
-    0x2510, 0x250c, 0x2514, 0x253c, //
-    0x23ba, 0x23bb, 0x2500, 0x23bc, 0x23bd, 0x251c, 0x2524, 0x2534, 0x252c, 0x2502, 0x2264, 0x2265,
-    0x03c0, 0x2260, 0x00a3, 0x00b7,
+    0x00a0, 0x25c6, 0x2592, 0x2409, 0x240c, 0x240d, 0x240a, 0x00b0, 0x00b1, 0x2424, 0x240b, 0x2518, 0x2510, 0x250c,
+    0x2514, 0x253c, //
+    0x23ba, 0x23bb, 0x2500, 0x23bc, 0x23bd, 0x251c, 0x2524, 0x2534, 0x252c, 0x2502, 0x2264, 0x2265, 0x03c0, 0x2260,
+    0x00a3, 0x00b7,
 ];
 
 // Initial 16 colors
@@ -248,27 +248,18 @@ impl Term {
 
     /// The active screen's grid.
     pub fn grid(&mut self) -> &mut Grid {
-        if self.modes.alt_screen {
-            &mut self.alt
-        } else {
-            &mut self.normal
-        }
+        if self.modes.alt_screen { &mut self.alt } else { &mut self.normal }
     }
 
     pub fn grid_ref(&self) -> &Grid {
-        if self.modes.alt_screen {
-            &self.alt
-        } else {
-            &self.normal
-        }
+        if self.modes.alt_screen { &self.alt } else { &self.normal }
     }
 
     fn init_initial_colors(&mut self) {
         self.initial_palette[..16].copy_from_slice(&DEFAULT_COLORS16);
         const LEVELS: [u32; 6] = [0, 95, 135, 175, 215, 255];
         for i in 0..216 {
-            self.initial_palette[16 + i] =
-                LEVELS[i / 36] << 16 | LEVELS[i / 6 % 6] << 8 | LEVELS[i % 6];
+            self.initial_palette[16 + i] = LEVELS[i / 36] << 16 | LEVELS[i / 6 % 6] << 8 | LEVELS[i % 6];
         }
         for i in 0..24 {
             let v = 8 + 10 * i as u32;
@@ -325,11 +316,7 @@ impl Term {
         } else {
             (self.default_fg, self.default_bg)
         };
-        let cursor = if self.cursor_color_set {
-            self.cursor_color
-        } else {
-            fg
-        };
+        let cursor = if self.cursor_color_set { self.cursor_color } else { fg };
         let mut c = self.palette;
         c[248..].copy_from_slice(&[bg, fg, fg, bg, cursor, bg, self.link_fg, fg]);
         c
@@ -355,11 +342,7 @@ impl Term {
         self.pen = Pen::default();
         self.scroll_top = 0;
         self.scroll_bottom = self.rows - 1;
-        self.modes = Modes {
-            autowrap: true,
-            cursor_visible: true,
-            ..Modes::default()
-        };
+        self.modes = Modes { autowrap: true, cursor_visible: true, ..Modes::default() };
         self.charsets = [b'B'; 4];
         self.gl = 0;
         self.last_cp = 0;
@@ -381,11 +364,7 @@ impl Term {
 
     /// Moves the view by `delta` lines (positive = back into history).
     pub fn scroll_view(&mut self, delta: i32) {
-        let max = if self.modes.alt_screen {
-            0
-        } else {
-            self.grid_ref().scrollback_used
-        };
+        let max = if self.modes.alt_screen { 0 } else { self.grid_ref().scrollback_used };
         let offset = (self.view_offset + delta).clamp(0, max);
         if offset == self.view_offset {
             return;
@@ -443,20 +422,9 @@ impl Term {
         // The live cursor belongs to the active screen; the saved cursor of
         // the normal screen is what 1049 restores, so it follows the text too.
         let alt = self.modes.alt_screen;
-        let pt = |c: &Cursor| GridPoint {
-            row: c.row,
-            col: c.col,
-        };
-        let mut normal_pts = vec![pt(if alt {
-            &self.saved[0].cursor
-        } else {
-            &self.cursor
-        })];
-        let mut alt_pts = vec![pt(if alt {
-            &self.cursor
-        } else {
-            &self.saved[1].cursor
-        })];
+        let pt = |c: &Cursor| GridPoint { row: c.row, col: c.col };
+        let mut normal_pts = vec![pt(if alt { &self.saved[0].cursor } else { &self.cursor })];
+        let mut alt_pts = vec![pt(if alt { &self.cursor } else { &self.saved[1].cursor })];
         if alt {
             alt_pts.push(pt(&self.saved[1].cursor));
         } else {
@@ -469,15 +437,11 @@ impl Term {
         }
 
         let mut images = self.graphics.positions(false);
-        self.normal
-            .resize(cols, rows, true, &mut normal_pts, &mut images);
-        self.graphics
-            .set_positions(false, &images, self.cols, &self.normal);
+        self.normal.resize(cols, rows, true, &mut normal_pts, &mut images);
+        self.graphics.set_positions(false, &images, self.cols, &self.normal);
         let mut images = self.graphics.positions(true);
-        self.alt
-            .resize(cols, rows, false, &mut alt_pts, &mut images);
-        self.graphics
-            .set_positions(true, &images, self.cols, &self.alt);
+        self.alt.resize(cols, rows, false, &mut alt_pts, &mut images);
+        self.graphics.set_positions(true, &images, self.cols, &self.alt);
 
         if sel_active {
             let sel_pts = if alt { &alt_pts } else { &normal_pts };
@@ -535,10 +499,7 @@ impl Term {
 
     /// Erase cell: current bg (BCE).
     pub(crate) fn blank(&self) -> Cell {
-        Cell {
-            bg: self.pen.bg,
-            ..Cell::BLANK
-        }
+        Cell { bg: self.pen.bg, ..Cell::BLANK }
     }
 
     fn cur_cells(&mut self) -> &mut [Cell] {
@@ -574,20 +535,12 @@ impl Term {
     }
 
     pub(crate) fn cursor_up(&mut self, n: i32) {
-        let limit = if self.cursor.row >= self.scroll_top {
-            self.scroll_top
-        } else {
-            0
-        };
+        let limit = if self.cursor.row >= self.scroll_top { self.scroll_top } else { 0 };
         self.set_cursor((self.cursor.row - n).max(limit), self.cursor.col);
     }
 
     pub(crate) fn cursor_down(&mut self, n: i32) {
-        let limit = if self.cursor.row <= self.scroll_bottom {
-            self.scroll_bottom
-        } else {
-            self.rows - 1
-        };
+        let limit = if self.cursor.row <= self.scroll_bottom { self.scroll_bottom } else { self.rows - 1 };
         self.set_cursor((self.cursor.row + n).min(limit), self.cursor.col);
     }
 
@@ -602,8 +555,7 @@ impl Term {
         let margins = self.has_margins().then_some((top, bottom));
         let oldest = -self.grid_ref().scrollback_used;
         let alt = self.modes.alt_screen;
-        self.graphics
-            .scroll(alt, margins, n.clamp(-height, height), oldest);
+        self.graphics.scroll(alt, margins, n.clamp(-height, height), oldest);
     }
 
     // Scrolls the margins up; a scrolled-back view keeps showing the same text.
@@ -831,11 +783,7 @@ impl Term {
 
     // Zero-width codepoints join the character written last.
     fn attach_combining(&mut self, cp: u32) {
-        let mut col = if self.cursor.wrap_pending {
-            self.cursor.col
-        } else {
-            self.cursor.col - 1
-        };
+        let mut col = if self.cursor.wrap_pending { self.cursor.col } else { self.cursor.col - 1 };
         if col < 0 {
             return;
         }
@@ -882,8 +830,7 @@ impl Term {
                 return;
             }
             if self.modes.autowrap {
-                let (row, col, cols, blank) =
-                    (self.cursor.row, self.cursor.col, self.cols, self.blank());
+                let (row, col, cols, blank) = (self.cursor.row, self.cursor.col, self.cols, self.blank());
                 self.selection_on_rows(row, row);
                 self.fill_row(row, col, cols, blank);
                 self.wrap_line();
@@ -898,12 +845,7 @@ impl Term {
 
         let row = self.cursor.row;
         self.selection_on_rows(row, row);
-        let (col, cols, pen, link) = (
-            self.cursor.col as usize,
-            self.cols as usize,
-            self.pen,
-            self.link,
-        );
+        let (col, cols, pen, link) = (self.cursor.col as usize, self.cols as usize, self.pen, self.link);
         let r = self.grid().row(row);
         let cells = r.cells();
 
@@ -916,22 +858,11 @@ impl Term {
             cells[last + 1].cp = 0;
         }
 
-        let mut c = Cell {
-            cp,
-            fg: pen.fg,
-            bg: pen.bg,
-            ul: pen.ul,
-            attrs: pen.attrs,
-            tile_row: 0,
-            tile_col: 0,
-        };
+        let mut c = Cell { cp, fg: pen.fg, bg: pen.bg, ul: pen.ul, attrs: pen.attrs, tile_row: 0, tile_col: 0 };
         c.set_link(link);
         cells[col] = c;
         if w == 2 {
-            cells[col + 1] = Cell {
-                cp: CELL_SPACER,
-                ..c
-            };
+            cells[col + 1] = Cell { cp: CELL_SPACER, ..c };
         }
         r.dirty = true;
         self.last_cp = cp;
@@ -1058,10 +989,7 @@ impl Term {
             [b'#'] => {
                 if fin == b'8' {
                     // DECALN
-                    let e = Cell {
-                        cp: 'E' as u32,
-                        ..Cell::BLANK
-                    };
+                    let e = Cell { cp: 'E' as u32, ..Cell::BLANK };
                     self.selection_on_rows(0, self.rows - 1);
                     for r in 0..self.rows {
                         self.fill_row(r, 0, self.cols, e);
@@ -1071,12 +999,7 @@ impl Term {
                     self.set_cursor(0, 0);
                 }
             }
-            _ => crate::log_dbg!(
-                "term",
-                "unhandled ESC {}{}",
-                String::from_utf8_lossy(inter),
-                fin as char
-            ),
+            _ => crate::log_dbg!("term", "unhandled ESC {}{}", String::from_utf8_lossy(inter), fin as char),
         }
     }
 

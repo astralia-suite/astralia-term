@@ -70,13 +70,7 @@ impl Rects {
         if x1 <= x0 || y1 <= y0 {
             return;
         }
-        self.buf[self.n] = Rect {
-            x: x0,
-            y: y0,
-            w: x1 - x0,
-            h: y1 - y0,
-            alpha,
-        };
+        self.buf[self.n] = Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0, alpha };
         self.n += 1;
     }
 }
@@ -114,23 +108,12 @@ const LINE_TABLE: [u8; 0x80] = [
 ];
 
 fn block(x0: u8, y0: u8, x1: u8, y1: u8) -> Spec {
-    Spec {
-        kind: Kind::Block,
-        x0,
-        y0,
-        x1,
-        y1,
-        alpha: 255,
-        ..Spec::default()
-    }
+    Spec { kind: Kind::Block, x0, y0, x1, y1, alpha: 255, ..Spec::default() }
 }
 
 fn lookup_dash(cp: u32) -> Option<Spec> {
     let (i, dashes) = match cp {
-        0x2504..=0x250b => (
-            cp - 0x2504,
-            [3, 3, 3, 3, 4, 4, 4, 4][(cp - 0x2504) as usize],
-        ),
+        0x2504..=0x250b => (cp - 0x2504, [3, 3, 3, 3, 4, 4, 4, 4][(cp - 0x2504) as usize]),
         0x254c..=0x254f => (cp - 0x254c, 2),
         _ => return None,
     };
@@ -144,34 +127,18 @@ fn lookup_dash(cp: u32) -> Option<Spec> {
 }
 
 fn lookup_block(cp: u32) -> Spec {
-    const QUADRANTS: [u8; 10] = [
-        LL,
-        LR,
-        UL,
-        UL | LL | LR,
-        UL | LR,
-        UL | UR | LL,
-        UL | UR | LR,
-        UR,
-        UR | LL,
-        UR | LL | LR,
-    ];
+    const QUADRANTS: [u8; 10] =
+        [LL, LR, UL, UL | LL | LR, UL | LR, UL | UR | LL, UL | UR | LR, UR, UR | LL, UR | LL | LR];
     let n = (cp - 0x2580) as u8;
     match n {
         0 => block(0, 0, 8, 4),
         1..=8 => block(0, 8 - n, 8, 8),
         9..=15 => block(0, 0, 16 - n, 8),
         16 => block(4, 0, 8, 8),
-        17..=19 => Spec {
-            alpha: 64 * (n - 16) - 1,
-            ..block(0, 0, 8, 8)
-        },
+        17..=19 => Spec { alpha: 64 * (n - 16) - 1, ..block(0, 0, 8, 8) },
         20 => block(0, 0, 8, 1),
         21 => block(7, 0, 8, 8),
-        _ => Spec {
-            quadrants: QUADRANTS[(n - 22) as usize],
-            ..block(0, 0, 0, 0)
-        },
+        _ => Spec { quadrants: QUADRANTS[(n - 22) as usize], ..block(0, 0, 0, 0) },
     }
 }
 
@@ -182,22 +149,11 @@ pub fn lookup(cp: u32) -> Option<Spec> {
     }
     Some(match cp {
         0x2580.. => lookup_block(cp),
-        0x2571..=0x2573 => Spec {
-            kind: Kind::Diag,
-            diag: (cp - 0x2570) as u8,
-            ..Spec::default()
-        },
+        0x2571..=0x2573 => Spec { kind: Kind::Diag, diag: (cp - 0x2570) as u8, ..Spec::default() },
         0x256d..=0x2570 => {
             let right = (cp == 0x256d || cp == 0x2570) as u8;
             let down = (cp == 0x256d || cp == 0x256e) as u8;
-            Spec {
-                kind: Kind::Arc,
-                right,
-                left: 1 - right,
-                down,
-                up: 1 - down,
-                ..Spec::default()
-            }
+            Spec { kind: Kind::Arc, right, left: 1 - right, down, up: 1 - down, ..Spec::default() }
         }
         _ => lookup_dash(cp).unwrap_or_else(|| {
             let p = LINE_TABLE[(cp - FIRST) as usize];
@@ -312,12 +268,7 @@ fn block_rects(s: &Spec, cw: i32, ch: i32, out: &mut Rects) {
         return;
     }
     let (xm, ym) = (cw / 2, ch / 2);
-    for (q, x0, y0, x1, y1) in [
-        (UL, 0, 0, xm, ym),
-        (UR, xm, 0, cw, ym),
-        (LL, 0, ym, xm, ch),
-        (LR, xm, ym, cw, ch),
-    ] {
+    for (q, x0, y0, x1, y1) in [(UL, 0, 0, xm, ym), (UR, xm, 0, cw, ym), (LL, 0, ym, xm, ch), (LR, xm, ym, cw, ch)] {
         if s.quadrants & q != 0 {
             out.add(x0, y0, x1, y1, 255);
         }
@@ -369,8 +320,7 @@ impl Stroke<'_> {
 
     fn diag_covers(&self, x: f64, y: f64) -> bool {
         let norm = self.cw.hypot(self.ch);
-        (self.spec.diag & 1 != 0
-            && (self.ch * x + self.cw * y - self.cw * self.ch).abs() / norm <= self.half)
+        (self.spec.diag & 1 != 0 && (self.ch * x + self.cw * y - self.cw * self.ch).abs() / norm <= self.half)
             || (self.spec.diag & 2 != 0 && (self.ch * x - self.cw * y).abs() / norm <= self.half)
     }
 }
@@ -378,10 +328,7 @@ impl Stroke<'_> {
 /// 8-bit coverage of an Arc or Diag spec into a cw x ch mask.
 pub fn mask(s: &Spec, cw: i32, ch: i32, light: i32, mask: &mut [u8], stride: usize) {
     let (sx0, sy0) = ((cw - light) / 2, (ch - light) / 2);
-    let (cx, cy) = (
-        sx0 as f64 + light as f64 / 2.0,
-        sy0 as f64 + light as f64 / 2.0,
-    );
+    let (cx, cy) = (sx0 as f64 + light as f64 / 2.0, sy0 as f64 + light as f64 / 2.0);
     let k = Stroke {
         spec: s,
         cw: cw as f64,
@@ -401,15 +348,10 @@ pub fn mask(s: &Spec, cw: i32, ch: i32, light: i32, mask: &mut [u8], stride: usi
                 for sx in 0..SUPERSAMPLE {
                     let x = px as f64 + (sx as f64 + 0.5) / ss;
                     let y = py as f64 + (sy as f64 + 0.5) / ss;
-                    hits += if s.kind == Kind::Arc {
-                        k.arc_covers(x, y)
-                    } else {
-                        k.diag_covers(x, y)
-                    } as i32;
+                    hits += if s.kind == Kind::Arc { k.arc_covers(x, y) } else { k.diag_covers(x, y) } as i32;
                 }
             }
-            mask[py as usize * stride + px as usize] =
-                (hits * 255 / (SUPERSAMPLE * SUPERSAMPLE)) as u8;
+            mask[py as usize * stride + px as usize] = (hits * 255 / (SUPERSAMPLE * SUPERSAMPLE)) as u8;
         }
     }
 }
@@ -492,9 +434,7 @@ mod tests {
         assert_eq!(p.count(), L * CH + L * CW - L * L);
 
         let p = render(0x250c);
-        assert!(
-            !p.on(0, CW / 2) && p.on(CH - 1, CW / 2) && !p.on(CH / 2, 0) && p.on(CH / 2, CW - 1)
-        );
+        assert!(!p.on(0, CW / 2) && p.on(CH - 1, CW / 2) && !p.on(CH / 2, 0) && p.on(CH / 2, CW - 1));
         assert!(p.on((CH - L) / 2, (CW - L) / 2));
 
         let p = render(0x2574);
@@ -528,9 +468,7 @@ mod tests {
     fn dashes() {
         let p = render(0x2504);
         let y = (CH - L) / 2;
-        let runs = (0..CW)
-            .filter(|&x| p.on(y, x) && (x == 0 || !p.on(y, x - 1)))
-            .count();
+        let runs = (0..CW).filter(|&x| p.on(y, x) && (x == 0 || !p.on(y, x - 1))).count();
         assert_eq!(runs, 3);
         let lead = (0..CW).take_while(|&x| !p.on(y, x)).count() as i32;
         let first_end = lead + (lead..CW).take_while(|&x| p.on(y, x)).count() as i32;
@@ -540,9 +478,7 @@ mod tests {
 
         let p = render(0x254e);
         let x = (CW - L) / 2;
-        let runs = (0..CH)
-            .filter(|&yy| p.on(yy, x) && (yy == 0 || !p.on(yy - 1, x)))
-            .count();
+        let runs = (0..CH).filter(|&yy| p.on(yy, x) && (yy == 0 || !p.on(yy - 1, x))).count();
         assert_eq!(runs, 2);
         assert!(!p.on(0, x) && !p.on(CH - 1, x));
     }

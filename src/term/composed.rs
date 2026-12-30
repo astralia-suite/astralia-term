@@ -41,10 +41,7 @@ impl ComposedTable {
         let mut chain = match self.get(cell_cp) {
             Some(prev) if prev.count as usize >= MAX_CPS => return 0,
             Some(prev) => *prev,
-            None => Chain {
-                cps: [cell_cp, 0, 0, 0, 0, 0, 0, 0],
-                count: 1,
-            },
+            None => Chain { cps: [cell_cp, 0, 0, 0, 0, 0, 0, 0], count: 1 },
         };
         chain.cps[chain.count as usize] = comb;
         chain.count += 1;

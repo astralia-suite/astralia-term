@@ -20,10 +20,7 @@ fn parse_ext_color(c: &Csi, i: usize) -> (usize, u32) {
             color::make(color::PALETTE, p[i + 2] & 0xff)
         } else if kind == 2 && k >= 4 {
             let base = if k >= 5 { i + 3 } else { i + 2 };
-            color::make(
-                color::RGB,
-                (p[base] & 0xff) << 16 | (p[base + 1] & 0xff) << 8 | (p[base + 2] & 0xff),
-            )
+            color::make(color::RGB, (p[base] & 0xff) << 16 | (p[base + 1] & 0xff) << 8 | (p[base + 2] & 0xff))
         } else {
             0
         };
@@ -37,20 +34,16 @@ fn parse_ext_color(c: &Csi, i: usize) -> (usize, u32) {
     }
     match p[i + 1] {
         5 if i + 2 < n => (i + 2, color::make(color::PALETTE, p[i + 2] & 0xff)),
-        2 if i + 4 < n => (
-            i + 4,
-            color::make(
-                color::RGB,
-                (p[i + 2] & 0xff) << 16 | (p[i + 3] & 0xff) << 8 | (p[i + 4] & 0xff),
-            ),
-        ),
+        2 if i + 4 < n => {
+            (i + 4, color::make(color::RGB, (p[i + 2] & 0xff) << 16 | (p[i + 3] & 0xff) << 8 | (p[i + 4] & 0xff)))
+        }
         _ => (n - 1, 0), // malformed: stop parsing
     }
 }
 
 fn set_underline(pen: &mut Pen, style: u32) {
-    pen.attrs = (pen.attrs & !attr::UNDERLINE_MASK)
-        | (((style.min(5) as u16) << attr::UNDERLINE_SHIFT) & attr::UNDERLINE_MASK);
+    pen.attrs =
+        (pen.attrs & !attr::UNDERLINE_MASK) | (((style.min(5) as u16) << attr::UNDERLINE_SHIFT) & attr::UNDERLINE_MASK);
 }
 
 impl Term {
@@ -169,11 +162,7 @@ impl Term {
             1004 => self.modes.focus_events = enable,
             2004 => self.modes.bracketed_paste = enable,
             2026 => self.modes.sync_updates = enable,
-            _ => log_dbg!(
-                "csi",
-                "unhandled DEC mode {mode} ({})",
-                if enable { "set" } else { "reset" }
-            ),
+            _ => log_dbg!("csi", "unhandled DEC mode {mode} ({})", if enable { "set" } else { "reset" }),
         }
     }
 
@@ -189,11 +178,7 @@ impl Term {
     // the oldest entry by wrapping the index back to 0.
     fn kitty_kbd_push(&mut self, flags: u32) {
         let k = &mut self.grid().kitty_kbd;
-        let idx = if k.idx + 1 >= k.flags.len() {
-            0
-        } else {
-            k.idx + 1
-        };
+        let idx = if k.idx + 1 >= k.flags.len() { 0 } else { k.idx + 1 };
         k.flags[idx] = flags as u8 & kitty_kbd::SUPPORTED;
         k.idx = idx;
     }
@@ -254,11 +239,7 @@ impl Term {
 
     fn xtwinops(&mut self, c: &Csi) {
         match c.param(0, 0) {
-            14 => self.reply(&format!(
-                "\x1b[4;{};{}t",
-                self.rows * self.cell_height,
-                self.cols * self.cell_width
-            )),
+            14 => self.reply(&format!("\x1b[4;{};{}t", self.rows * self.cell_height, self.cols * self.cell_width)),
             16 => self.reply(&format!("\x1b[6;{};{}t", self.cell_height, self.cell_width)),
             18 => self.reply(&format!("\x1b[8;{};{}t", self.rows, self.cols)),
             p => log_dbg!("csi", "unhandled XTWINOPS {p}"),
@@ -306,12 +287,7 @@ impl Term {
 
     // Cursor row relative to the origin (DECOM)
     fn origin_row(&self) -> i32 {
-        self.cursor.row
-            - if self.modes.origin {
-                self.scroll_top
-            } else {
-                0
-            }
+        self.cursor.row - if self.modes.origin { self.scroll_top } else { 0 }
     }
 
     fn csi_plain(&mut self, c: &Csi) {
@@ -369,17 +345,10 @@ impl Term {
             b'm' => self.sgr(c),
             b'n' => match c.param(0, 0) {
                 5 => self.reply("\x1b[0n"),
-                6 => self.reply(&format!(
-                    "\x1b[{};{}R",
-                    self.origin_row() + 1,
-                    self.cursor.col + 1
-                )),
+                6 => self.reply(&format!("\x1b[{};{}R", self.origin_row() + 1, self.cursor.col + 1)),
                 _ => {}
             },
-            b'r' => self.set_margins(
-                c.param(0, 1) as i32 - 1,
-                c.param(1, self.rows as u32) as i32 - 1,
-            ),
+            b'r' => self.set_margins(c.param(0, 1) as i32 - 1, c.param(1, self.rows as u32) as i32 - 1),
             b's' => self.save_cursor(),
             b'u' => self.restore_cursor(),
             b't' => self.xtwinops(c),
@@ -398,11 +367,7 @@ impl Term {
             b'K' => self.erase_line(c.param(0, 0)),    // DECSEL
             b'n' => {
                 if c.param(0, 0) == 6 {
-                    self.reply(&format!(
-                        "\x1b[?{};{}R",
-                        self.origin_row() + 1,
-                        self.cursor.col + 1
-                    ));
+                    self.reply(&format!("\x1b[?{};{}R", self.origin_row() + 1, self.cursor.col + 1));
                 }
             }
             b'u' => self.reply(&format!("\x1b[?{}u", self.kitty_kbd_flags())),
@@ -434,11 +399,7 @@ impl Term {
             _ => log_dbg!(
                 "csi",
                 "unhandled CSI {}{}{}",
-                if c.private_marker != 0 {
-                    c.private_marker as char
-                } else {
-                    ' '
-                },
+                if c.private_marker != 0 { c.private_marker as char } else { ' ' },
                 String::from_utf8_lossy(c.intermediates()),
                 c.fin as char
             ),

@@ -89,14 +89,7 @@ pub fn resolve(run: &mut Run, pc: &PlaceholderCell, fg: u32, ul: u32) -> Option<
         return None;
     };
     let msb = msb.unwrap_or(0);
-    *run = Run {
-        valid: true,
-        fg,
-        ul,
-        row,
-        col,
-        msb,
-    };
+    *run = Run { valid: true, fg, ul, row, col, msb };
     Some((row, col, msb))
 }
 
@@ -107,9 +100,7 @@ pub fn run_before(composed: &ComposedTable, grid: &Grid, row: i32) -> Run {
     let continues = |r: i32| {
         r > -grid.scrollback_used
             && grid.row_ref(r - 1).wrapped
-            && cells(r - 1)
-                .last()
-                .is_some_and(|c| decode(composed, c.cp).is_placeholder)
+            && cells(r - 1).last().is_some_and(|c| decode(composed, c.cp).is_placeholder)
     };
     let mut first = row;
     while continues(first) {

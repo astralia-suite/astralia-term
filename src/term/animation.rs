@@ -103,18 +103,7 @@ impl Animation {
         Animation {
             w,
             h,
-            frames: vec![Frame {
-                id: 1,
-                gap: 0,
-                base: 0,
-                bg: 0,
-                x: 0,
-                y: 0,
-                w,
-                h,
-                replace: true,
-                pixels: root,
-            }],
+            frames: vec![Frame { id: 1, gap: 0, base: 0, bg: 0, x: 0, y: 0, w, h, replace: true, pixels: root }],
             last_id: 1,
             current: 0,
             state: State::Stopped,
@@ -167,11 +156,7 @@ impl Animation {
         }
         let mut canvas = match self.base_of(f) {
             Some(b) => self.render(b),
-            None => Rc::new(
-                f.bg.to_be_bytes()
-                    .repeat(self.w * self.h)
-                    .into_boxed_slice(),
-            ),
+            None => Rc::new(f.bg.to_be_bytes().repeat(self.w * self.h).into_boxed_slice()),
         };
         self.draw_patch(&mut canvas, f);
         canvas
@@ -181,16 +166,7 @@ impl Animation {
         let (x, y) = (f.x.min(self.w), f.y.min(self.h));
         let size = (f.w.min(self.w - x), f.h.min(self.h - y));
         let canvas = Rc::make_mut(canvas);
-        draw(
-            canvas,
-            self.w,
-            (x, y),
-            &f.pixels,
-            f.w,
-            (0, 0),
-            size,
-            f.replace,
-        );
+        draw(canvas, self.w, (x, y), &f.pixels, f.w, (0, 0), size, f.replace);
     }
 
     fn set_rendered(&mut self, i: usize, pixels: Pixels) {
@@ -203,9 +179,8 @@ impl Animation {
     // Renders the frames `which` selects in full, unless all frames then use
     // more than `limit` bytes.
     fn render_all(&mut self, which: impl Fn(&Frame) -> bool, limit: usize) -> Result<(), GfxError> {
-        let todo: Vec<usize> = (0..self.frames.len())
-            .filter(|&i| which(&self.frames[i]) && !self.is_rendered(&self.frames[i]))
-            .collect();
+        let todo: Vec<usize> =
+            (0..self.frames.len()).filter(|&i| which(&self.frames[i]) && !self.is_rendered(&self.frames[i])).collect();
         let old: usize = todo.iter().map(|&i| self.frames[i].pixels.len()).sum();
         if self.bytes() + todo.len() * self.full_size() - old > limit {
             return Err(NO_SPACE);
@@ -223,14 +198,7 @@ impl Animation {
 
     /// `a=f`: edits frame `number`, or adds one if that is past the last. `base` is
     /// the number of the frame a new one is drawn over, 0 for the color `bg`.
-    pub fn load(
-        &mut self,
-        number: usize,
-        base: usize,
-        bg: u32,
-        p: Patch,
-        limit: usize,
-    ) -> Result<bool, GfxError> {
+    pub fn load(&mut self, number: usize, base: usize, bg: u32, p: Patch, limit: usize) -> Result<bool, GfxError> {
         let mut frame = Frame {
             id: 0,
             gap: match p.gap {
@@ -313,9 +281,7 @@ impl Animation {
     ) -> Result<bool, GfxError> {
         let frame = |n: usize| self.frames.get(n.wrapping_sub(1));
         let s = frame(src).ok_or(("ENOENT", "no such source frame"))?;
-        let id = frame(dst)
-            .ok_or(("ENOENT", "no such destination frame"))?
-            .id;
+        let id = frame(dst).ok_or(("ENOENT", "no such destination frame"))?.id;
         let or = |n: usize, all: usize| if n == 0 { all } else { n };
         let size = (or(size.0, self.w), or(size.1, self.h));
         let fits = |at: (usize, usize)| at.0 + size.0 <= self.w && at.1 + size.1 <= self.h;
@@ -393,8 +359,7 @@ impl Animation {
     /// When the next frame is due, if there is one.
     pub fn due(&self) -> Option<Instant> {
         let gap = self.frames[self.current].gap;
-        self.next()
-            .map(|_| self.shown_at + Duration::from_millis(gap as u64))
+        self.next().map(|_| self.shown_at + Duration::from_millis(gap as u64))
     }
 
     /// Goes to the next frame if it is due.

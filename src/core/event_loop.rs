@@ -8,11 +8,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 pub use libc::{EPOLLHUP, EPOLLIN, EPOLLOUT};
 
 fn cvt(r: libc::c_int) -> io::Result<libc::c_int> {
-    if r < 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(r)
-    }
+    if r < 0 { Err(io::Error::last_os_error()) } else { Ok(r) }
 }
 
 pub struct EventLoop {
@@ -25,17 +21,11 @@ impl EventLoop {
         // SAFETY: plain syscall; the returned fd is owned from here on
         let fd = cvt(unsafe { libc::epoll_create1(libc::EPOLL_CLOEXEC) })?;
         let epfd = unsafe { OwnedFd::from_raw_fd(fd) };
-        Ok(EventLoop {
-            epfd,
-            events: vec![libc::epoll_event { events: 0, u64: 0 }; 32],
-        })
+        Ok(EventLoop { epfd, events: vec![libc::epoll_event { events: 0, u64: 0 }; 32] })
     }
 
     fn ctl(&self, op: libc::c_int, fd: RawFd, events: i32, token: u64) -> io::Result<()> {
-        let mut ev = libc::epoll_event {
-            events: events as u32,
-            u64: token,
-        };
+        let mut ev = libc::epoll_event { events: events as u32, u64: token };
         // SAFETY: ev outlives the call
         cvt(unsafe { libc::epoll_ctl(self.epfd.as_raw_fd(), op, fd, &mut ev) }).map(drop)
     }
@@ -57,22 +47,14 @@ impl EventLoop {
     /// Blocks until something is ready; `EINTR` yields an empty batch.
     pub fn wait(&mut self) -> io::Result<impl Iterator<Item = (u64, i32)> + '_> {
         // SAFETY: the buffer holds `len` initialized events
-        let n = unsafe {
-            libc::epoll_wait(
-                self.epfd.as_raw_fd(),
-                self.events.as_mut_ptr(),
-                self.events.len() as i32,
-                -1,
-            )
-        };
+        let n =
+            unsafe { libc::epoll_wait(self.epfd.as_raw_fd(), self.events.as_mut_ptr(), self.events.len() as i32, -1) };
         let n = match cvt(n) {
             Ok(n) => n as usize,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => 0,
             Err(e) => return Err(e),
         };
-        Ok(self.events[..n]
-            .iter()
-            .map(|e| ({ e.u64 }, { e.events } as i32)))
+        Ok(self.events[..n].iter().map(|e| ({ e.u64 }, { e.events } as i32)))
     }
 }
 
@@ -102,15 +84,8 @@ impl Signals {
         unsafe {
             let mut old_mask = std::mem::zeroed();
             cvt(libc::sigprocmask(libc::SIG_BLOCK, &set, &mut old_mask))?;
-            match cvt(libc::signalfd(
-                -1,
-                &set,
-                libc::SFD_NONBLOCK | libc::SFD_CLOEXEC,
-            )) {
-                Ok(fd) => Ok(Signals {
-                    fd: OwnedFd::from_raw_fd(fd),
-                    old_mask,
-                }),
+            match cvt(libc::signalfd(-1, &set, libc::SFD_NONBLOCK | libc::SFD_CLOEXEC)) {
+                Ok(fd) => Ok(Signals { fd: OwnedFd::from_raw_fd(fd), old_mask }),
                 Err(e) => {
                     libc::sigprocmask(libc::SIG_SETMASK, &old_mask, std::ptr::null_mut());
                     Err(e)
@@ -157,12 +132,7 @@ pub struct Timer(OwnedFd);
 impl Timer {
     pub fn new() -> io::Result<Self> {
         // SAFETY: plain syscall; the returned fd is owned from here on
-        let fd = cvt(unsafe {
-            libc::timerfd_create(
-                libc::CLOCK_MONOTONIC,
-                libc::TFD_NONBLOCK | libc::TFD_CLOEXEC,
-            )
-        })?;
+        let fd = cvt(unsafe { libc::timerfd_create(libc::CLOCK_MONOTONIC, libc::TFD_NONBLOCK | libc::TFD_CLOEXEC) })?;
         Ok(Timer(unsafe { OwnedFd::from_raw_fd(fd) }))
     }
 
@@ -172,21 +142,11 @@ impl Timer {
 
     /// Arms the timer; `first_ns == 0` disarms it.
     pub fn set(&self, first_ns: u64, interval_ns: u64) {
-        let ts = |ns: u64| libc::timespec {
-            tv_sec: (ns / 1_000_000_000) as _,
-            tv_nsec: (ns % 1_000_000_000) as _,
-        };
-        let spec = libc::itimerspec {
-            it_value: ts(first_ns),
-            it_interval: ts(interval_ns),
-        };
+        let ts = |ns: u64| libc::timespec { tv_sec: (ns / 1_000_000_000) as _, tv_nsec: (ns % 1_000_000_000) as _ };
+        let spec = libc::itimerspec { it_value: ts(first_ns), it_interval: ts(interval_ns) };
         // SAFETY: spec outlives the call
         if unsafe { libc::timerfd_settime(self.fd(), 0, &spec, std::ptr::null_mut()) } < 0 {
-            astralia::log_err!(
-                "loop",
-                "failed to arm timerfd: {}",
-                io::Error::last_os_error()
-            );
+            astralia::log_err!("loop", "failed to arm timerfd: {}", io::Error::last_os_error());
         }
     }
 

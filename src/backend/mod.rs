@@ -92,11 +92,7 @@ struct Keyboard {
 impl Keyboard {
     fn new(keymap: xkb::Keymap, state: xkb::State) -> Keyboard {
         let ahead = xkb::State::new(&keymap);
-        let mut k = Keyboard {
-            keymap,
-            state,
-            ahead,
-        };
+        let mut k = Keyboard { keymap, state, ahead };
         k.forget_keys();
         k
     }
@@ -128,20 +124,12 @@ impl Keyboard {
     }
 
     fn real_mask(&self) -> u32 {
-        REAL_MODS.iter().fold(0, |m, (name, _)| {
-            m | 1u32
-                .checked_shl(self.keymap.mod_get_index(*name))
-                .unwrap_or(0)
-        })
+        REAL_MODS.iter().fold(0, |m, (name, _)| m | 1u32.checked_shl(self.keymap.mod_get_index(*name)).unwrap_or(0))
     }
 
     fn mods_of(&self, st: &xkb::State) -> u8 {
-        let active =
-            |st: &xkb::State, name: &str| st.mod_name_is_active(name, xkb::STATE_MODS_EFFECTIVE);
-        let mut mods = REAL_MODS
-            .iter()
-            .filter(|(name, _)| active(st, name))
-            .fold(0, |m, (_, bit)| m | bit);
+        let active = |st: &xkb::State, name: &str| st.mod_name_is_active(name, xkb::STATE_MODS_EFFECTIVE);
+        let mut mods = REAL_MODS.iter().filter(|(name, _)| active(st, name)).fold(0, |m, (_, bit)| m | bit);
         /* Keymaps often put Meta on Alt's modifier and Hyper on Super's. They
          * count only when the modifiers above don't already imply them. */
         if VIRTUAL_MODS.iter().any(|(name, _)| active(st, name)) {
@@ -166,20 +154,15 @@ impl Keyboard {
             let syms = self.keymap.key_get_syms_by_level(code, layout, 0);
             syms.first().copied().unwrap_or_default()
         };
-        let unshifted = if layout != xkb::LAYOUT_INVALID {
-            level0(layout)
-        } else {
-            Default::default()
-        };
+        let unshifted = if layout != xkb::LAYOUT_INVALID { level0(layout) } else { Default::default() };
 
         /* A functional key keeps its identity under modifiers, where xkb may
          * give another keysym (Shift+Alt_L is Meta_L). Exempt are the keypad,
          * which Num Lock switches, and level shifts we don't report. */
         let mut sym = st.key_get_one_sym(code);
         let keypad = (sym::KP_SPACE..=sym::KP_9).contains(&sym.raw());
-        let level_shift = st.key_get_consumed_mods(code)
-            & st.serialize_mods(xkb::STATE_MODS_EFFECTIVE)
-            & !self.real_mask();
+        let level_shift =
+            st.key_get_consumed_mods(code) & st.serialize_mods(xkb::STATE_MODS_EFFECTIVE) & !self.real_mask();
         if !keypad && level_shift == 0 && kitty_keys::lookup(unshifted.raw()).is_some() {
             sym = unshifted;
         }
@@ -247,8 +230,7 @@ impl Backend {
         };
         match kind.as_str() {
             #[cfg(feature = "wayland")]
-            "wayland" => wayland::Wayland::connect(ev, width, height, app_id, title, out)
-                .map(Backend::Wayland),
+            "wayland" => wayland::Wayland::connect(ev, width, height, app_id, title, out).map(Backend::Wayland),
             #[cfg(feature = "x11")]
             "x11" => x11::X11::connect(ev, width, height, app_id, title, out).map(Backend::X11),
             _ => Err(format!("unknown or disabled backend '{kind}'")),
@@ -319,8 +301,7 @@ mod tests {
     fn us(options: &str) -> Keyboard {
         let ctx = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
         let flags = xkb::KEYMAP_COMPILE_NO_FLAGS;
-        let km = xkb::Keymap::new_from_names(&ctx, "", "", "us", "", Some(options.into()), flags)
-            .unwrap();
+        let km = xkb::Keymap::new_from_names(&ctx, "", "", "us", "", Some(options.into()), flags).unwrap();
         let st = xkb::State::new(&km);
         Keyboard::new(km, st)
     }
@@ -328,21 +309,10 @@ mod tests {
     /// A key event, then the server's modifier update, as both backends see them.
     fn tap(k: &mut Keyboard, server: &mut xkb::State, code: u32, action: KeyAction) -> KeyEvent {
         let ev = k.key(code, action);
-        let dir = if action == KeyAction::Release {
-            xkb::KeyDirection::Up
-        } else {
-            xkb::KeyDirection::Down
-        };
+        let dir = if action == KeyAction::Release { xkb::KeyDirection::Up } else { xkb::KeyDirection::Down };
         server.update_key(xkb::Keycode::new(code), dir);
         let m = |c| server.serialize_mods(c);
-        k.update_mask(
-            [
-                m(xkb::STATE_MODS_DEPRESSED),
-                m(xkb::STATE_MODS_LATCHED),
-                m(xkb::STATE_MODS_LOCKED),
-            ],
-            [0; 3],
-        );
+        k.update_mask([m(xkb::STATE_MODS_DEPRESSED), m(xkb::STATE_MODS_LATCHED), m(xkb::STATE_MODS_LOCKED)], [0; 3]);
         ev
     }
 

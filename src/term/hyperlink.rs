@@ -31,10 +31,7 @@ impl HyperlinkTable {
         if uri.len() > MAX_URI || id.len() > MAX_ID {
             return 0;
         }
-        let link = Hyperlink {
-            id: id.into(),
-            uri: uri.into(),
-        };
+        let link = Hyperlink { id: id.into(), uri: uri.into() };
         if let Some(&h) = self.index.get(&link) {
             return h;
         }
@@ -58,8 +55,6 @@ impl HyperlinkTable {
 
     /// `None` if `handle` is 0 or not from this table.
     pub fn get(&self, handle: u16) -> Option<&Hyperlink> {
-        self.links
-            .get((handle as usize).checked_sub(1)?)
-            .map(|l| &**l)
+        self.links.get((handle as usize).checked_sub(1)?).map(|l| &**l)
     }
 }

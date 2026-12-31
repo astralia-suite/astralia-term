@@ -59,9 +59,7 @@
 
 ## src/backend
 
-- `mod.rs`: `Backend` enum over enabled backends, `BackendEvent`s, selection and cursor types, backend choice, shared xkb key-event helpers.
-- `wayland.rs`: `xdg_toplevel` window, three `wl_shm` buffers, fractional scale plus viewporter, frame callbacks, client-side key repeat, pointer axes, cursor-shape, clipboard and primary selection.
-- `x11.rs`: `x11rb` window on a 32-bit ARGB visual, `Xft.dpi` scale, MIT-SHM `put_image`, `xkbcommon-x11` keyboard with autorepeat collapsing, 60 Hz throttle, `INCR` clipboard.
+- `mod.rs`: Wayland `Backend`: window, `wl_shm` buffers, fractional scale, frame callbacks, xkb keyboard and repeat, pointer, clipboard and primary selection; `BackendEvent`s.
 
 ## testdata
 
@@ -70,7 +68,7 @@
 
 ## root
 
-- `Cargo.toml`: Crate manifest: library plus binary, `wayland`/`x11` features with optional dependencies, release profile (`opt-level = "s"`, LTO, abort).
+- `Cargo.toml`: Crate manifest: library plus binary, dependencies, release profile (`opt-level = "s"`, LTO, abort).
 - `Cargo.lock`: Locked dependency versions.
 - `build.sh`: `<empty>`/`setup`/`test`/`install`/`restart`/`run`/`uninstall`; installs the binary and desktop entry with `sudo`; `ASTRALIA_TERM_BUILD_JOBS` sets jobs.
 - `.gitignore`: Ignores `target`.
@@ -83,25 +81,27 @@
 
 ## knowledges
 
-- `readme.md`: Rules for the topic files: layout, entry format, no overlap, and backend tags.
+- `readme.md`: Rules for the topic files: layout, entry format and no overlap.
 - `index.md`: Index of every source, test, and build file.
 - `convention.md`: Language, safety, commenting, formatting, file-structure, logging, dependency and testing rules.
 - `kitty-graphics-protocol.md`: Local summary of the kitty graphics protocol; `~/references/kitty/docs/graphics-protocol.rst` is authoritative.
 - `event-loop.md`: Loop order, token dispatch, `EINTR` and timers.
 - `processes-and-pty.md`: Forked children, `SIGCHLD`, environment scrubbing and pty writes.
 - `rendering.md`: Frame pacing, CPU drawing, glyph alpha, font lifetimes and scale changes.
-- `backends.md`: Wayland and X11 buffers, protocol details and raw input events.
+- `backends.md`: Wayland buffers, protocol details and raw input events.
 - `terminal-model.md`: Cells, reflow, scrollback, selection points, escape replies and links.
 - `graphics.md`: Kitty graphics replies, the store and indexed formats, placements, `z` layering and redraw rules.
 - `input.md`: Keyboard and mouse encoding into pty bytes.
-- `build-and-testing.md`: Cargo features, memory measurement and safe manual testing.
+- `build-and-testing.md`: Building, memory measurement and safe manual testing.
 
 ## local
 
 - `local/`: Planning and design docs, not part of the shipped repo.
 - `implementation_plan.md`: The Rust rewrite plan: decisions, dependencies, memory rules, milestones, acceptance, risks.
 - `task.md`: Milestone checklist for the rewrite.
+- `x11_removal_plan.md`: Plan for dropping X11 and flattening the backend.
+- `x11_removal_task.md`: Checklist for the X11 removal.
 - `system_architecture.md`: Crate layout, queue-instead-of-callback design, FFI boundary, backend contract, memory decisions.
 - `rust_rewrite_baseline.md`: C memory baseline and the Rust results against the 5% gate.
-- `bench_rss.sh`: Measures `VmRSS`/`VmHWM` idle, after scrolling and with an image, per backend.
+- `bench_rss.sh`: Measures `VmRSS`/`VmHWM` idle, after scrolling and with an image, inside `cage`.
 - `send_png.py`: Sends a generated PNG with the kitty graphics protocol for `bench_rss.sh`.

@@ -24,7 +24,7 @@ update_desktop_db() {
 }
 
 cmd_default() { cargo build --release -j "$JOBS"; }
-cmd_setup() { sudo pacman -Syu --needed base-devel rust fcft pixman libxkbcommon libxkbcommon-x11 libxcb; }
+cmd_setup() { sudo pacman -Syu --needed base-devel rust fcft pixman libxkbcommon; }
 cmd_test() { cargo test --release -j "$JOBS"; }
 
 cmd_install() {

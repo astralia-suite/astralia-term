@@ -9,7 +9,7 @@
 ## Safety
 
 - The library carries `#![forbid(unsafe_code)]`. Parser, terminal model, graphics, input encoding and `boxdraw` stay safe Rust.
-- `unsafe` lives only in the binary: FFI (`fcft`, `pixman`), syscalls (`epoll`, pty, `mmap`) and the backends. Every `unsafe` block gets a `// SAFETY:` line.
+- `unsafe` lives only in the binary: FFI (`fcft`, `pixman`), syscalls (`epoll`, pty, `mmap`) and the backend. Every `unsafe` block gets a `// SAFETY:` line.
 - No panics on input from the pty or the display. Index untrusted data with `get()`; `panic = "abort"` would kill the terminal.
 
 ## Commenting
@@ -34,7 +34,7 @@
 - The library (`core/{width_table,base64,palette_file,log}`, `vt`, `term`, `input`, `render/boxdraw.rs`) must stay free of display, font and pty dependencies.
 - The binary declares `core/event_loop.rs` and `core/pty.rs` with `#[path]`, so they sit beside the library's `core` files but outside its `forbid(unsafe_code)`.
 - `Term` never calls its host. Replies queue in `Term::replies` and requests in `Term::events`, and `main.rs` drains both after every `feed()`.
-- Backends talk to the rest of the program only through `src/backend/mod.rs`: `Backend` methods and `BackendEvent`s. Nothing outside `backend/` uses `wayland-client` or `x11rb`.
+- The backend talks to the rest of the program only through `Backend` methods and `BackendEvent`s. Nothing outside `backend/` uses `wayland-client`.
 - `main.rs` wires subsystems together and owns no terminal, rendering or protocol logic.
 
 ## Logging
@@ -43,7 +43,7 @@
 
 ## Dependencies
 
-- Allowed: `libc`, `miniz_oxide`, `ruzstd`, `png`, `xkbcommon`, `wayland-client` and `wayland-protocols` (feature `wayland`), `x11rb` (feature `x11`), and the system libraries `fcft`, `pixman`, `libxkbcommon`, `libxcb` through FFI.
+- Allowed: `libc`, `miniz_oxide`, `ruzstd`, `png`, `xkbcommon`, `wayland-client`, `wayland-protocols`, and the system libraries `fcft`, `pixman`, `libxkbcommon` through FFI.
 - `fcft` and `pixman` bindings are hand-written in `src/render/ffi.rs`, with no `bindgen`. Add a function there only when it's called.
 - Ruled out: `winit`, `softbuffer`, `smithay-client-toolkit`, `tokio`/`async-io`, `calloop`, `image`, `fontdue`/`swash`, `vte`, and any GPU path.
 - Code copied or adapted from foot keeps its MIT copyright notice.

@@ -1,6 +1,4 @@
 //! Wiring: event loop, pty, terminal, renderer and backend. Port of `main.c`.
-#[cfg(not(any(feature = "wayland", feature = "x11")))]
-compile_error!("enable at least one of the `wayland` and `x11` features");
 
 mod backend;
 #[path = "core/event_loop.rs"]
@@ -752,7 +750,6 @@ fn usage(prog: &str) {
     print!(
         "Usage: {prog} [OPTIONS] [-e] [COMMAND [ARGS...]]\n\n\
          \x20 -f, --font=PATTERN     fontconfig pattern (default: {DEFAULT_FONT})\n\
-         \x20 -b, --backend=NAME     wayland or x11 (default: auto)\n\
          \x20 -e                     run COMMAND instead of $SHELL\n\
          \x20 -F, --foreground       stay attached to the launching terminal and log to it\n\
          \x20 -d, --debug            verbose logging (implies --foreground)\n\
@@ -763,7 +760,6 @@ fn usage(prog: &str) {
 
 struct Options {
     font: String,
-    backend: Option<String>,
     foreground: bool,
     cmd: Option<Vec<OsString>>,
 }
@@ -772,7 +768,7 @@ struct Options {
 // ponytail: no clustered short flags (-Fd); add if anyone types them
 fn parse_args(args: Vec<OsString>) -> Result<Options, i32> {
     let prog = args.first().map(|a| a.to_string_lossy().into_owned()).unwrap_or_else(|| APP_ID.into());
-    let mut o = Options { font: DEFAULT_FONT.into(), backend: None, foreground: false, cmd: None };
+    let mut o = Options { font: DEFAULT_FONT.into(), foreground: false, cmd: None };
     let mut it = args.into_iter().skip(1).peekable();
     while let Some(arg) = it.peek().map(|a| a.to_string_lossy().into_owned()) {
         if !arg.starts_with('-') || arg == "-" {
@@ -799,7 +795,6 @@ fn parse_args(args: Vec<OsString>) -> Result<Options, i32> {
         };
         match key.as_str() {
             "-f" | "--font" => o.font = value(&mut it)?,
-            "-b" | "--backend" => o.backend = Some(value(&mut it)?),
             "-F" | "--foreground" => o.foreground = true,
             "-d" | "--debug" => {
                 o.foreground = true;
@@ -869,8 +864,7 @@ fn run(opts: Options) -> i32 {
     term.set_cell_size(fonts.cell_width, fonts.cell_height);
 
     let mut bev = Vec::new();
-    let backend = match Backend::connect(opts.backend.as_deref(), &ev, width, height, APP_ID, "astralia-term", &mut bev)
-    {
+    let backend = match Backend::connect(&ev, width, height, APP_ID, "astralia-term", &mut bev) {
         Ok(b) => b,
         Err(e) => {
             log_err!("main", "{e}");
@@ -935,8 +929,7 @@ fn run(opts: Options) -> i32 {
     }
     app.pty = Some(pty);
     app.pty_watched = true;
-    /* Setup frees a lot (X11 cursor themes alone parse ~600 KB); hand the
-     * pages back instead of letting glibc keep them resident. */
+    // Hand the pages setup freed back to the kernel; glibc would keep them resident
     // SAFETY: plain libc call
     unsafe { libc::malloc_trim(0) };
 
@@ -1003,9 +996,8 @@ mod tests {
 
     #[test]
     fn options() {
-        let o = parse_args(args(&["at", "-f", "mono:size=9", "--backend=x11", "-F", "-e", "htop", "-d"])).ok().unwrap();
+        let o = parse_args(args(&["at", "--font=mono:size=9", "-F", "-e", "htop", "-d"])).ok().unwrap();
         assert_eq!(o.font, "mono:size=9");
-        assert_eq!(o.backend.as_deref(), Some("x11"));
         assert!(o.foreground);
         assert_eq!(o.cmd, Some(args(&["htop", "-d"])));
 

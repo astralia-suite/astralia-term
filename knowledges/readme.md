@@ -10,7 +10,3 @@ Hard-won programming techniques and pitfalls from astralia-term's development, o
 - Design choices belong in `convention.md` and the code, not in a topic file.
 - Update an entry when newer knowledge supersedes it, add genuinely new ones, and drop an entry once it is fully superseded.
 - Entries describe the merged code base; name a symbol only while it exists.
-
-## Tags
-
-Entries without a tag apply to every backend. Tags `[wayland]` and `[x11]` mark backend-specific rules; where they disagree, the tag says which one applies.

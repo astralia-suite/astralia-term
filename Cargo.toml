@@ -8,16 +8,10 @@ license = "MIT"
 name = "astralia"
 path = "src/lib.rs"
 
-[features]
-default = ["wayland", "x11"]
-wayland = ["dep:wayland-client", "dep:wayland-protocols", "xkbcommon/wayland"]
-x11 = ["dep:x11rb", "xkbcommon/x11"]
-
 [dependencies]
-x11rb = { version = "0.13", features = ["allow-unsafe-code", "shm", "xkb", "cursor", "resource_manager"], optional = true }
-wayland-client = { version = "0.31", optional = true }
-wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"], optional = true }
-xkbcommon = { version = "0.8", default-features = false }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
+xkbcommon = { version = "0.8", default-features = false, features = ["wayland"] }
 libc = "0.2"
 miniz_oxide = "0.8"
 png = "0.17"

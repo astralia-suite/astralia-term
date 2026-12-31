@@ -9,7 +9,7 @@ Cells, the grid, scrollback, selection, escape sequence replies and links. Sourc
 - `cp_width()` reads the generated `width_table.rs`, never libc `wcwidth()`. Widths must not depend on the user's locale or glibc's Unicode version.
 - Bold palette colors 0–7 draw bright, and colors resolve at draw time. Resolving at write time would break `DECSCNM` and palette changes.
 - A cell `cp` at or above `COMPOSED_BASE` is a `ComposedTable` index, not a codepoint. Anything reading text must resolve it through `ComposedTable::get()` first.
-- The default background is always black: `apply_palette` ignores `bg=`, and OSC 11 only answers queries. The user wants one fixed translucent look.
+- The default background comes only from the palette file's `bg=`, and is black without one. OSC 11 only answers queries, so programs can't break the look shared with the shell's windows.
 
 ## Screen and scrollback
 

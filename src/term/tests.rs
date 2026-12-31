@@ -681,25 +681,26 @@ fn palette_apply() {
     t.colors_changed = false;
     t.apply_palette(&p);
     assert!(t.colors_changed);
-    assert!(t.default_fg == 0xaaaaaa && t.default_bg == 0); // bg= is ignored: always black
+    assert!(t.default_fg == 0xaaaaaa && t.default_bg == 0x111111 && t.initial_bg == 0x111111);
     assert!(t.palette[1] == 0xff0000 && t.initial_palette[1] == 0xff0000);
     assert!(t.cursor_color_set && t.cursor_color == 0x00ff00);
     assert_eq!(t.link_fg, 0x9b57f5);
 
     // A program override survives a reload, but the reset target moves
     t.feed(b"\x1b]4;1;#123456\x07\x1b]11;#222222\x07\x1b]12;#333333\x07");
-    let p = PaletteFile::parse(b"fg=bbbbbb\nbg=000000\ncursor=ffffff\ncolor1=0000ff\ncolor2=00ffff\n").unwrap();
+    assert_eq!(t.default_bg, 0x111111); // OSC 11 can't change it
+    let p = PaletteFile::parse(b"fg=bbbbbb\nbg=444444\ncursor=ffffff\ncolor1=0000ff\ncolor2=00ffff\n").unwrap();
     t.apply_palette(&p);
     assert!(t.palette[1] == 0x123456 && t.initial_palette[1] == 0x0000ff);
     assert_eq!(t.palette[2], 0x00ffff);
     assert_eq!(t.default_fg, 0xbbbbbb);
-    assert!(t.default_bg == 0 && t.initial_bg == 0); // OSC 11 and bg= leave it black
+    assert!(t.default_bg == 0x444444 && t.initial_bg == 0x444444);
     assert_eq!(t.cursor_color, 0x333333);
     assert_eq!(t.link_fg, 0x9b57f5);
 
     t.feed(b"\x1b]104\x07\x1b]111\x07\x1b]112\x07");
     assert_eq!(t.palette[1], 0x0000ff);
-    assert_eq!(t.default_bg, 0x000000);
+    assert_eq!(t.default_bg, 0x444444);
     assert!(t.cursor_color_set && t.cursor_color == 0xffffff);
 }
 

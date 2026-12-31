@@ -287,8 +287,11 @@ impl Term {
             }
             self.initial_fg = fg;
         }
-        // p.bg is ignored: the default background is always black (at the
-        // app's 0.7 opacity), whatever the theme says
+        if let Some(bg) = p.bg {
+            // OSC 11 can't change it, so there is no program override to keep
+            self.default_bg = bg;
+            self.initial_bg = bg;
+        }
         if let Some(cur) = p.cursor {
             let follows = self.cursor_color_set == self.initial_cursor_set
                 && (!self.cursor_color_set || self.cursor_color == self.initial_cursor);

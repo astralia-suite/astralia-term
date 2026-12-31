@@ -105,7 +105,7 @@ impl Term {
             } else if let Some(rgb) = parse_color(spec) {
                 match ps {
                     10 => self.default_fg = rgb,
-                    11 => {} // the default background is always black
+                    11 => {} // only the palette file sets the default background
                     _ => {
                         self.cursor_color = rgb;
                         self.cursor_color_set = true;
